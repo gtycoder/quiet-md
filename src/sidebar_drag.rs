@@ -46,6 +46,8 @@ pub(crate) struct RowCache {
     pub(crate) order: Option<crate::folder_page::Order>,
     pub(crate) overrides: Rc<crate::folder_page::FolderSorts>,
     pub(crate) expanded: HashSet<String>,
+    /// The space rail's current space: only its rows; None: every space's, as before.
+    pub(crate) scope: Option<String>,
     pub(crate) rows: Rc<Vec<Row>>,
     pub(crate) by_id: Rc<Vec<usize>>,
     pub(crate) parents: HashSet<String>,

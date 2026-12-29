@@ -10,9 +10,44 @@ use gpui::{prelude::FluentBuilder, *};
 use web_time::Instant;
 use crate::sidebar_slide::{Slide, reduce_motion};
 
+/// The fixed rail of spaces (top-level folders) at the window's left in the main window (docs/research/spaces-and-tabs.md).
+pub(crate) const SPACE_RAIL_W: f32 = 56.;
+
 impl Workspace {
+    /// The space rail: shown in the main window's library view when two or more top-level folders are open.
+    pub(crate) fn space_rail_on(&self) -> bool {
+        !cfg!(mobile) && !cfg!(target_family = "wasm") && self.frame == crate::quick_note::Frame::Main && !self.focus_mode.on() && self.notes.width <= 0.
+            && !matches!(self.view, crate::shell::View::Settings | crate::shell::View::Trash) && self.store.shown_tops().len() >= 2
+    }
+
+    /// Width of the fixed space rail, 0 when it is not shown.
+    pub(crate) fn space_rail_w(&self) -> f32 { if self.space_rail_on() { SPACE_RAIL_W } else { 0. } }
+
+    /// The directory panel is floating / auto-hidden: not in the layout; shown over the page while the pointer is on the rail or the panel.
+    pub(crate) fn space_rail_auto(&self) -> bool { self.space_rail_on() && crate::prefs::prefs().sidebar_auto_hide }
+
+    /// The directory panel takes room in the layout (pinned open).
+    pub(crate) fn dir_pinned(&self) -> bool { self.sidebar_open && !self.space_rail_auto() }
+
+    /// The directory panel can be used right now: pinned open, or the rail's auto-hidden panel while it is shown.
+    pub(crate) fn dir_shown(&self) -> bool { self.dir_pinned() || (self.space_rail_auto() && self.auto_dir_open) }
+
+    /// The space the rail and the directory show: the top-level folder of the page in front, else the active one, else the first.
+    pub(crate) fn space_active(&self) -> Option<String> {
+        let tops = self.store.shown_tops();
+        let page = match self.view { crate::shell::View::Doc => self.current.as_deref(), crate::shell::View::Folder => self.folder_current.as_deref(), _ => None }
+            .and_then(|id| self.store.top_of(id));
+        page.or_else(|| self.store.active_top()).filter(|k| tops.iter().any(|t| t.0 == *k)).or_else(|| tops.first().map(|t| t.0.clone()))
+    }
+
+    /// How far the main pane's header keeps clear of the traffic lights: with the rail they stand over the rail, so only what sticks out past it.
+    pub(crate) fn traffic_inset(&self) -> f32 {
+        if self.space_rail_on() { (theme::traffic_lights_w() - SPACE_RAIL_W).max(12.) } else { theme::traffic_lights_w() }
+    }
+
     /// The sidebar is about to be shown or hidden by hand (`set_sidebar`).
     pub(crate) fn begin_slide(&mut self, open: bool) {
+        if self.space_rail_on() { self.slide = None; return }
         if open == self.sidebar_open { return }
         let now = Instant::now();
         let from = self.slide.and_then(|s| s.out(now - s.since)).unwrap_or(if open { 0. } else { 1. });
@@ -22,7 +57,7 @@ impl Workspace {
     /// Each frame: how much of the sidebar shows while it slides; None at rest, in a phone-sized window (its drawer
     /// slides by itself) and when something else has shown or hidden it meanwhile.
     pub(crate) fn slide_out(&mut self, window: &mut Window) -> Option<f32> {
-        let s = self.slide.filter(|s| s.open == self.sidebar_open && !self.drawer(window));
+        let s = self.slide.filter(|s| s.open == self.sidebar_open && !self.drawer(window) && !self.space_rail_on());
         let out = s.and_then(|s| s.out(s.since.elapsed()));
         if out.is_some() { window.request_animation_frame(); } else { self.slide = None; }
         out
@@ -31,6 +66,11 @@ impl Workspace {
     /// The sidebar shown or hidden by hand: new main windows open as it was left (#510). A window
     /// too narrow for it, 专注模式 and a rename revealing a row change it for the moment only.
     pub(crate) fn set_sidebar(&mut self, open: bool, cx: &mut Context<Self>) {
+        // The rail's 自动隐藏 directory is not part of the layout: opening it shows the overlay, closing it hides the overlay.
+        if self.space_rail_auto() {
+            if self.auto_dir_open != open { self.auto_dir_open = open; cx.notify(); }
+            return;
+        }
         self.begin_slide(open);
         self.sidebar_open = open;
         if crate::prefs::prefs().sidebar_closed == open { self.set_pref(|p| p.sidebar_closed = !open, cx) } else { cx.notify() }
@@ -73,7 +113,7 @@ impl Workspace {
 
     /// What the sidebar takes from the pane's width: nothing when closed or a drawer.
     pub(crate) fn sidebar_room(&self, window: &Window) -> f32 {
-        self.notes.width + if self.sidebar_open && !self.drawer(window) { self.sidebar_w(window) } else { 0. }
+        self.notes.width + if self.space_rail_on() && !self.drawer(window) { SPACE_RAIL_W } else { 0. } + if self.dir_pinned() && !self.drawer(window) { self.sidebar_w(window) } else { 0. }
     }
 
     /// The drawer: the sidebar over the note, a scrim behind it that closes it when tapped.
@@ -132,7 +172,7 @@ impl Workspace {
         let toggle = crate::ui::sidebar_opener("collapse-sidebar").ml(px(4.)).icon(toggle_glyph(true))
             .tip(crate::l10n::tr("收起侧栏", "Hide sidebar"), Some(crate::shortcuts::hint("workspace::ToggleSidebar", "⌘ + ⌥ + B")))
             .on_click(cx.listener(|w, _, _, cx| w.set_sidebar(false, cx)));
-        head.pl(px(theme::traffic_lights_w()))
+        head.pl(px(if self.space_rail_on() { (theme::traffic_lights_w() - SPACE_RAIL_W).max(SB_X) } else { theme::traffic_lights_w() }))
             .pr(px(SB_X + 4.))
             .child(toggle)
             .child(div().flex_1())
@@ -152,7 +192,7 @@ impl Workspace {
             .absolute()
             .top_0()
             .bottom_0()
-            .left(px(w - 6.))
+            .left(px(self.space_rail_w() + w - 6.))
             .w(px(15.))
             .group("sidebar-resize")
             .cursor(CursorStyle::ResizeLeftRight)
@@ -205,7 +245,7 @@ impl Workspace {
                         if ev.pressed_button != Some(MouseButton::Left) {
                             return end(ws, cx);
                         }
-                        ws.sidebar_width = f32::from(ev.position.x);
+                        ws.sidebar_width = f32::from(ev.position.x) - ws.space_rail_w();
                         ws.sidebar_width = ws.sidebar_w(window);
                         cx.notify();
                     }))

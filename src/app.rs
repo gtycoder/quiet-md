@@ -525,6 +525,10 @@ pub struct Workspace {
     pub sidebar_open: bool,
     /// The sidebar sliding open or shut (`sidebar_slide`); None at rest.
     pub(crate) slide: Option<crate::sidebar_slide::Slide>,
+    /// The rail's auto-hidden directory shown over the page this moment (`space_rail_auto`); `sidebar_open` is the pinned one.
+    pub(crate) auto_dir_open: bool,
+    /// The space whose top row the rail's directory opened last (`render_sidebar`): a new space opens its row once.
+    pub(crate) rail_space: Option<String>,
     /// Dragged width (300 by default, 268 to min(800, window − 540)).
     pub sidebar_width: f32,
     notes: session::three_pane::Notes,
@@ -882,6 +886,8 @@ impl Workspace {
             // A phone starts on its page; the sidebar is a drawer it opens.
             sidebar_open: sidebar_open && !theme::compact(f32::from(window.viewport_size().width)),
             slide: None,
+            auto_dir_open: false,
+            rail_space: None,
             sidebar_width,
             notes: session::three_pane::Notes::new(settings.notes_width, cx),
             // a sidebar taken from the main window is already there: too narrow, it hides rather than widening the window (`render`)
@@ -1834,7 +1840,7 @@ impl Workspace {
         self.rename = Some(Rename { id: id.to_string(), field, _subs: subs });
         // The row may be hidden: show it in the sidebar, unless 三栏's column has it, where it is edited.
         if !self.notes_shows(id) {
-            self.sidebar_open = true;
+            if self.space_rail_auto() { self.auto_dir_open = true; } else { self.sidebar_open = true; }
             self.reveal_in_tree(id, cx);
         }
         self.row_menu = None;
@@ -2620,7 +2626,7 @@ impl Workspace {
         // closed; right: the three actions.
         // The sidebar's update button (a downloaded update), by its button while it is hidden.
         let pill = if !self.tabs.corner.get() { None } else { crate::app::settings::update_pill(cx) };
-        let left = if !self.tabs.corner.get() { 18. } else { theme::traffic_lights_w() + 4. + 28. + 4. + 28. + 25. + if pill.is_some() { HEADER_ACTIONS_GAP + HEADER_ACTIONS_H } else { 0. } };
+        let left = if !self.tabs.corner.get() { 18. } else { self.traffic_inset() + 4. + 28. + 4. + 28. + 25. + if pill.is_some() { HEADER_ACTIONS_GAP + HEADER_ACTIONS_H } else { 0. } };
         let html = self.editor.as_ref().and_then(|ed| {
             let e = ed.read(cx);
             (!e.preview).then(|| e.html_file.clone().map(|p| (p, e.html_source.is_some(), e.html_code.is_some()))).flatten()
@@ -2664,7 +2670,7 @@ impl Workspace {
             .items_center()
             .pr(if compact { px(crate::sidebar::TOUCH_BUTTON_X) } else { px(crate::ui::header_right_inset()) })
             // Clear of the traffic lights, which sit over the note when the sidebar is closed.
-            .pl(if compact { px(crate::sidebar::TOUCH_BUTTON_X) } else if !self.tabs.corner.get() { px(HEADER_INSET_L) } else { px(theme::traffic_lights_w()) })
+            .pl(if compact { px(crate::sidebar::TOUCH_BUTTON_X) } else if !self.tabs.corner.get() { px(HEADER_INSET_L) } else { px(self.traffic_inset()) })
             .title_bar()
             .when(self.tabs.corner.get() && !compact, |d| {
                 d.child(
@@ -3049,9 +3055,18 @@ impl Workspace {
             self.native_sidebar.sync(0., window);
             return div().size_full().bg(crate::design::color::background()).child(ed.clone()).into_any_element()
         }
-        // sliding (`sidebar_slide`): how much of it shows
-        let slide = self.slide_out(window);
-        let glass = if (self.sidebar_open || slide.is_some()) && !crate::theme::fullscreen() { self.sidebar_w(window) * slide.unwrap_or(1.) } else { 0. };
+        // The space rail (docs/research/spaces-and-tabs.md): a fixed column left of the directory when two or more
+        // top-level folders are open; the directory is pinned in the layout or, with 自动隐藏, floats over the page.
+        let drawer = self.drawer(window);
+        let rail_on = self.space_rail_on() && !drawer;
+        let auto = rail_on && crate::prefs::prefs().sidebar_auto_hide;
+        if !rail_on || !auto { self.auto_dir_open = false; }
+        let rail_w = if rail_on { crate::app::sidebar_slide::SPACE_RAIL_W } else { 0. };
+        let dir_pinned = self.sidebar_open && !auto;
+        let dir_overlay = auto && self.auto_dir_open;
+        // sliding (`sidebar_slide`): how much of it shows. The rail's directory comes and goes at once.
+        let slide = if rail_on { self.slide = None; None } else { self.slide_out(window) };
+        let glass = if (dir_pinned || slide.is_some()) && !crate::theme::fullscreen() { self.sidebar_w(window) * slide.unwrap_or(1.) } else if rail_on && !crate::theme::fullscreen() { rail_w } else { 0. };
         // The pane keeps its minimum beside the sidebar: opening the sidebar in
         // a narrow window widens the window rather than squeezing the note, and
         // narrowing the window below that (half-screen snapping) hides the
@@ -3071,10 +3086,10 @@ impl Workspace {
         if self.widen_from.is_some_and(|w| (w - vw).abs() > 0.5) { self.widen_from = None; }
         // The web build's window is the page: never resized from here.
         // Opened by hand: no longer waiting to come back by itself.
-        if self.sidebar_open { self.sidebar_auto_hidden = false; }
-        if !window.is_fullscreen() && !cfg!(target_family = "wasm") {
-            let need = DOC_MIN_W + self.sidebar_w(window);
-            if self.sidebar_open && vw < need - 0.5 {
+        if self.sidebar_open && !auto { self.sidebar_auto_hidden = false; }
+        if !window.is_fullscreen() && !cfg!(target_family = "wasm") && !auto {
+            let need = DOC_MIN_W + rail_w + self.sidebar_w(window);
+            if dir_pinned && vw < need - 0.5 {
                 if !self.sidebar_was_open {
                     // Snapped to the screen's right edge, or near it, the window stays as it is and the note gives the
                     // room: widened, its right side and its buttons went off the screen (#697).
@@ -3090,7 +3105,6 @@ impl Workspace {
         }
         self.sidebar_was_open = self.sidebar_open;
         self.sync_focus(window, cx);
-        let drawer = self.drawer(window);
         // Horizontal safe-area insets (Android cutouts/curved edges/landscape bars; zero on desktop).
         let (inset_sidebar_l, inset_note_l, inset_note_r) = if cfg!(mobile) { side_insets(insets.safe_area, drawer, self.sidebar_open) } else { (0., 0., 0.) };
         // The drawer opening (it remembers nothing yet): the note's keyboard and edit menu step aside.
@@ -3103,16 +3117,22 @@ impl Workspace {
         self.native_sidebar.sync(if crate::theme::fullscreen() { 0. } else { glass + self.notes.width }, window);
         let notes_handle = self.render_notes_handle(window, cx);
         let notes_drag = self.render_notes_drag(window, cx);
-        let sidebar = if self.sidebar_open || slide.is_some() { Some(if matches!(self.view, View::Settings | View::Trash) && !drawer { self.render_settings_sidebar(window, cx) } else { self.render_sidebar(window, cx) }) } else { None };
+        let space_rail = if rail_on { Some(self.render_space_rail(window, cx)) } else { None };
+        let sidebar = if dir_pinned || slide.is_some() { Some(if matches!(self.view, View::Settings | View::Trash) && !drawer { self.render_settings_sidebar(window, cx) } else { self.render_sidebar(window, cx) }) } else { None };
         let sidebar = sidebar.map(|s| if inset_top + inset_bottom + inset_sidebar_l > 0. { div().flex_none().h_full().pt(px(inset_top)).when(inset_sidebar_l > 0., |d| d.pl(px(inset_sidebar_l))).pb(px(if keyboard > 0. { 0. } else { inset_bottom })).child(s).into_any_element() } else { s });
         // A phone: over the note instead of beside it.
         let (sidebar, drawer_el) = if drawer { (None, sidebar.map(|s| self.render_drawer(s, window, cx))) } else { (sidebar, None) };
+        // 自动隐藏目录栏: over the page, beside the rail, only while it is open; borderless and without a shadow, as the sidebar is.
+        let auto_overlay = dir_overlay.then(|| {
+            let inner = self.render_sidebar(window, cx);
+            div().id("auto-directory").absolute().top_0().bottom_0().left(px(rail_w)).w(px(self.sidebar_w(window))).bg(Theme::window()).occlude().child(inner).into_any_element()
+        });
         let mut row_menu = self.render_row_menu(window, cx);
         row_menu.extend(crate::cloud::ui::sidebar::pop_in(window, cx));
         if cx.has_global::<crate::cloud::Cloud>() { self.sync_conflicts(cx); }
         let phone_held = self.render_phone_held(window, cx);
         let sort_sheet = self.folder_sort_sheet(window, cx);
-        let resize = (self.sidebar_open && !drawer && slide.is_none()).then(|| self.render_resize_handle(window, cx));
+        let resize = (dir_pinned && !drawer && slide.is_none()).then(|| self.render_resize_handle(window, cx));
         let resize_overlay = self.render_resize_overlay(cx);
         let folder_drag_overlay = self.render_folder_drag_overlay(window, cx);
         let card_drag_overlay = self.render_card_drag_overlay(window, cx);
@@ -3273,7 +3293,7 @@ impl Workspace {
             .text_color(Theme::text())
             // Window keys act on the window they were pressed in, not on
             // whichever window macOS considers active.
-            .on_mouse_move(cx.listener(|w, ev: &MouseMoveEvent, window, cx| w.track_sidebar_press(ev, window, cx)))
+            .on_mouse_move(cx.listener(|w, ev: &MouseMoveEvent, window, cx| { w.track_sidebar_press(ev, window, cx); w.track_space_hover(ev.position, window, cx); }))
             .on_mouse_up(MouseButton::Left, cx.listener(|w, _, window, cx| { if w.tabs.drop.take().is_some() { cx.notify(); } w.finish_sidebar_click(window, cx) }))
             .on_action(cx.listener(|w, _: &CloseWindow, window, cx| w.close_window(window, cx)))
             .on_action(cx.listener(|w, _: &crate::tabs::CloseTab, window, cx| w.close_front_tab(window, cx)))
@@ -3320,7 +3340,7 @@ impl Workspace {
             .on_action(cx.listener(|w, _: &ToggleSidebar, window, cx| {
                 // 专注模式 has no sidebar: asking for it leaves, with the sidebar shown
                 if w.focus_mode.on() { w.leave_focus(window, cx); w.set_sidebar(true, cx); return; }
-                let open = !w.sidebar_open;
+                let open = if w.space_rail_auto() { !w.auto_dir_open } else { !w.sidebar_open };
                 w.set_sidebar(open, cx);
             }))
             .on_action(cx.listener(|w, _: &RevealInSidebar, window, cx| w.reveal_current(window, cx)))
@@ -3458,6 +3478,7 @@ impl Workspace {
             .when(can_swipe, |d| d.on_back_gesture(cx.listener(|w, ev: &BackGestureEvent, window, cx| w.back_gesture(ev, window, cx))))
             .children(under_keyboard)
             .children(swipe_down)
+            .children(space_rail)
             .children(sidebar.map(|s| crate::app::regions::part(div().flex_none().h_full(), &self.parts.sidebar, &self.focus)
                 // closing, it is out of the row already and goes with the page's edge
                 .when_some(slide, |d, x| if self.sidebar_open { d.relative().left(px(x)) } else { d.absolute().top_0().left(px(x - self.sidebar_w(window))) })
@@ -3468,6 +3489,7 @@ impl Workspace {
             .children(back_layer)
             .child(note)
             .child(nav_mouse)
+            .children(auto_overlay)
             .children(drawer_el)
             .children(resize)
             .children(notes_handle)

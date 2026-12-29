@@ -502,7 +502,7 @@ impl Workspace {
 
     /// Whether the traffic lights sit over the note: the sidebar put away and no column of notes
     /// before it (which takes the window's corner then, `render_notes`).
-    pub(crate) fn lights_over_note(&self) -> bool { !self.sidebar_open && self.notes.width == 0. }
+    pub(crate) fn lights_over_note(&self) -> bool { !self.dir_pinned() && self.notes.width == 0. }
 
     /// Whether the column shows `id`'s row, where its name is edited then (`start_rename`).
     pub(crate) fn notes_shows(&self, id: &str) -> bool { self.notes.width > 0. && self.notes.rows.iter().any(|r| r.id == id) }

@@ -59,7 +59,9 @@ impl Workspace {
 
     fn drag_rows(&self, cx: &App) -> Rc<Vec<Row>> {
         let page = self.folder_page.read(cx);
-        self.sidebar.read(cx).rows(&self.entries, self.list_key(), page.order(), page.overrides().clone(), self.notes.width > 0.)
+        // The rail's directory lists the current space only; without the rail every space is in the tree as before.
+        let scope = if self.space_rail_on() { self.space_active() } else { None };
+        self.sidebar.read(cx).rows(&self.entries, self.list_key(), page.order(), page.overrides().clone(), self.notes.width > 0., scope.as_deref())
     }
 
     pub(crate) fn arm_folder_drag(&mut self, id: &str, at: Point<Pixels>, cx: &mut Context<Self>) {
@@ -335,7 +337,7 @@ impl Workspace {
             self.batch.update(cx, |b, _| b.tree_focus = false);
             return
         }
-        if !self.drawer(window) && self.sidebar_open && self.confirm.is_none() && self.rename.is_none() {
+        if !self.drawer(window) && self.dir_shown() && self.confirm.is_none() && self.rename.is_none() {
             self.sidebar.update(cx, |s, _| s.cursor = Some(id.to_string()));
             self.batch.update(cx, |b, _| b.tree_focus = true);
             window.focus(&self.focus, cx);

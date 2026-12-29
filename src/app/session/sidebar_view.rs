@@ -6,7 +6,7 @@ use crate::l10n::display_title;
 use crate::store::Entry;
 use crate::theme::{self, Theme};
 use crate::design::{Button, ButtonSize, Pointer};
-use crate::ui::{TipExt, icon, ui_text};
+use crate::ui::{TipExt, TitleBarExt, icon, ui_text};
 use crate::sidebar_tree::footer::{Foot, FootAct, HeadAct, OnFoot, OnHead, foot, section};
 use crate::sidebar_tree::row_menu::OnBatch;
 use gpui::{prelude::FluentBuilder, *};
@@ -55,6 +55,15 @@ impl Workspace {
         self.settle_sidebar_drop(cx);
         crate::devtools::rows_begin(window);
 
+        // The rail's directory is one space's (the page in front's); its row opens once each time the space changes.
+        let scoped = self.space_rail_on();
+        let space = if scoped { self.space_active() } else { None };
+        if let Some(key) = &space && self.rail_space.as_deref() != Some(key.as_str()) {
+            let row = crate::shared_store::top_row(key);
+            self.sidebar.update(cx, |s, _| { s.folded_tops.remove(key); s.expanded.insert(row); });
+            self.rail_space = Some(key.clone());
+        }
+
         // Not in a phone's drawer: folders aren't added there.
         let add = (!self.drawer(window) && !crate::cloud::sync_first()).then(|| crate::ui::header_icon("section-add", "folder-plus").tip(if cfg!(target_family = "wasm") { crate::l10n::tr("新建文件夹", "New Folder") } else { crate::l10n::tr("添加文件夹", "Add Folder") }, Some(crate::shortcuts::hint("workspace::OpenFolder", "⌘ + ⇧ + O")))
             .on_click(cx.listener(|w, _: &ClickEvent, window, cx| w.open_folder_dialog(window, cx))));
@@ -72,7 +81,7 @@ impl Workspace {
         // 置顶 has an order of its own, dragged by hand (`fdl_core::pins`, `pin_drag`), whatever
         // the lists below are sorted by. Only the pinned are sorted: copying and sorting every
         // entry each frame cost 3 ms in a big library.
-        let pinned: Vec<Entry> = fdl_core::pins::sorted(self.entries.iter()).into_iter().cloned().collect();
+        let pinned: Vec<Entry> = fdl_core::pins::sorted(self.entries.iter()).into_iter().filter(|e| space.as_deref().is_none_or(|k| self.store.top_of(&e.id).as_deref() == Some(k))).cloned().collect();
         if !pinned.is_empty() {
             fixed = fixed.child(self.sidebar_section(0, crate::l10n::text("置顶"), cx));
             if !self.sidebar.read(cx).folded[0] {
@@ -558,5 +567,99 @@ impl Workspace {
             })
             .children(strip)
             .when(!renaming && key != "doc" && batch.is_none(), |d| d.child(self.more_button(e, key, cx)))
+    }
+
+    /// The fixed rail of spaces at the main window's left: one button per top-level folder (the current space
+    /// selected), and at the foot the pin / auto-hide switch of the directory panel.
+    pub(crate) fn render_space_rail(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let active = self.space_active();
+        let auto = crate::prefs::prefs().sidebar_auto_hide;
+        let mut items = div().flex().flex_col().items_center().gap(px(6.)).flex_1().min_h_0();
+        for (key, name, _, _) in self.store.shown_tops() {
+            let selected = active.as_deref() == Some(key.as_str());
+            let initial: SharedString = name.trim().chars().next().map(|c| c.to_string()).unwrap_or_else(|| "•".into()).into();
+            let (k, label) = (key.clone(), name.clone());
+            let menu_key = key.clone();
+            items = items.child(
+                div().id(SharedString::from(format!("space-rail-{key}")))
+                    .relative()
+                    .size(px(36.)).flex().items_center().justify_center().rounded(px(10.)).cursor_pointer()
+                    .text_size(px(15.)).line_height(px(20.)).font_weight(FontWeight::MEDIUM)
+                    .text_color(if selected { Theme::sidebar_text_on() } else { Theme::sidebar_text() })
+                    .when(selected, |d| d.bg(Theme::sidebar_selected()))
+                    .hover(|s| s.bg(Theme::sidebar_hover()))
+                    .tip(&label, None)
+                    .on_mouse_down(MouseButton::Right, cx.listener(move |w, ev: &MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        let id = crate::shared_store::top_row(&menu_key);
+                        w.row_menu = Some(w.row_menu_at(id, ev.position, false, window));
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(move |w, _, window, cx| w.space_rail_click(&k, window, cx)))
+                    .children(crate::devtools::anchor_probe(format!("space-rail-{key}")))
+                    .child(initial),
+            );
+        }
+        let (tip, glyph) = if auto { (crate::l10n::tr("固定目录栏", "Pin the directory"), "pin") } else { (crate::l10n::tr("自动隐藏目录栏", "Auto-hide the directory"), "pin-off") };
+        div().id("space-rail").flex_none().h_full().w(px(crate::app::sidebar_slide::SPACE_RAIL_W)).flex().flex_col().items_center().bg(Theme::window())
+            .child(div().h(px(crate::design::HEADER_H)).w_full().flex_none().title_bar())
+            .child(items)
+            .child(div().flex_none().pb(px(10.)).child(
+                crate::design::Button::ghost("space-rail-auto").relative().icon(glyph).selected(auto).tip(tip, None)
+                    .children(crate::devtools::anchor_probe("space-rail-auto"))
+                    .on_click(cx.listener(|w, _, _, cx| w.toggle_space_auto(cx))),
+            ))
+            .into_any_element()
+    }
+
+    /// A click on a space in the rail: switch to it (opening its folder page in the current tab when the page in
+    /// front is elsewhere); clicking the current space toggles the pinned directory (auto-hide keeps it open).
+    pub(crate) fn space_rail_click(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.space_active().as_deref() == Some(key) {
+            if self.space_rail_auto() { self.auto_dir_open = true; } else { let open = !self.sidebar_open; self.set_sidebar(open, cx); }
+            cx.notify();
+            return;
+        }
+        let row = crate::shared_store::top_row(key);
+        self.store.set_active_top(key);
+        self.sidebar.update(cx, |s, _| { s.expanded.insert(row.clone()); s.folded_tops.remove(key); });
+        self.rail_space = Some(key.to_string());
+        self.open_in(&row, crate::shell::OpenIn::Here, window, cx);
+        if self.space_rail_auto() { self.auto_dir_open = true; } else if !self.sidebar_open { self.set_sidebar(true, cx); }
+        cx.defer(crate::app::settings::top_switched);
+        cx.notify();
+    }
+
+    /// The rail's pin / auto-hide switch: 自动隐藏 keeps the directory off the layout, floating over the page while
+    /// the pointer is on the rail or the panel; pinning puts it back in the layout, open.
+    pub(crate) fn toggle_space_auto(&mut self, cx: &mut Context<Self>) {
+        let auto = !crate::prefs::prefs().sidebar_auto_hide;
+        self.set_pref(|p| p.sidebar_auto_hide = auto, cx);
+        self.auto_dir_open = auto;
+        if !auto {
+            self.sidebar_open = true;
+            if crate::prefs::prefs().sidebar_closed { self.set_pref(|p| p.sidebar_closed = false, cx); }
+        }
+        self.slide = None;
+        cx.notify();
+    }
+
+    /// The pointer moved: in 自动隐藏 mode the directory shows while it is over the rail or over the panel itself
+    /// (and while a menu the panel opened is up); elsewhere it hides. It does not open from the page's edge alone.
+    pub(crate) fn track_space_hover(&mut self, pos: Point<Pixels>, window: &Window, cx: &mut Context<Self>) {
+        if !self.space_rail_auto() || self.drawer(window) {
+            if self.auto_dir_open { self.auto_dir_open = false; cx.notify(); }
+            return;
+        }
+        let x = f32::from(pos.x);
+        let y = f32::from(pos.y);
+        let rail_w = crate::app::sidebar_slide::SPACE_RAIL_W;
+        let h = f32::from(window.viewport_size().height);
+        let inside = y >= 0. && y <= h;
+        let on_rail = inside && x >= 0. && x < rail_w;
+        let on_panel = inside && self.auto_dir_open && x >= rail_w && x < rail_w + self.sidebar_w(window);
+        let menu = self.row_menu.is_some() || self.create.read(cx).open.is_some() || self.folder_page.read(cx).sort_menu.is_some() || self.account_menu.is_some();
+        let open = on_rail || on_panel || (self.auto_dir_open && menu);
+        if open != self.auto_dir_open { self.auto_dir_open = open; cx.notify(); }
     }
 }

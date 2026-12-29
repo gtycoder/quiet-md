@@ -3,7 +3,6 @@
 use crate::app::Workspace; use crate::shell::View;
 use gpui::{prelude::FluentBuilder, *};
 use crate::design::Button;
-use crate::theme;
 use crate::ui::{TipExt, TitleBarExt};
 use crate::regions::{Part, next_part};
 
@@ -23,7 +22,7 @@ pub fn part<E: InteractiveElement>(e: E, handle: &FocusHandle, root: &FocusHandl
 impl Workspace {
     fn parts_shown(&self) -> Vec<Part> {
         let mut v = vec![];
-        if self.sidebar_open && !self.focus_mode.on() { v.push(Part::Sidebar); }
+        if self.dir_shown() && !self.focus_mode.on() { v.push(Part::Sidebar); }
         if self.notes.width > 0. { v.push(Part::Notes); }
         if self.view == View::Doc && !self.focus_mode.on() { v.push(Part::Header); }
         v.push(Part::Page);
@@ -102,7 +101,7 @@ pub(crate) fn page_header_with(ws: &Workspace, title: impl IntoElement, left: f3
         .flex()
         .items_center()
         // Clear of the traffic lights, like the document header.
-        .pl(if !ws.tabs.corner.get() { px(left) } else if ios && ws.view != crate::shell::View::Trash { px(crate::sidebar::TOUCH_BUTTON_X) } else { px(theme::traffic_lights_w()) })
+        .pl(if !ws.tabs.corner.get() { px(left) } else if ios && ws.view != crate::shell::View::Trash { px(crate::sidebar::TOUCH_BUTTON_X) } else { px(ws.traffic_inset()) })
         .pr(if ios && ws.view != crate::shell::View::Trash && ws.tabs.corner.get() { px(crate::sidebar::TOUCH_BUTTON_X) } else { px(crate::ui::header_right_inset()) })
         .title_bar()
         // 回收站 (设置's sidebar): 展开侧栏, as 设置's own header; a folder's page: the toggle. Either

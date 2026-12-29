@@ -3,7 +3,7 @@
 use crate::tabs::{DRAGGING, OpenIn};
 use crate::app::Workspace; use crate::shell::{SaveStatus, View};
 use crate::editor::view::Editor;
-use crate::theme::{self, Theme};
+use crate::theme::Theme;
 use crate::ui::{TipExt, TitleBarExt, icon, ui_text};
 use gpui::{prelude::FluentBuilder, *};
 use crate::tabs::{Anchors, Axis, CARD_BAND, CLOSED_MAX, Closed, DIVIDER_GRAB, DividerDrag, DocAt, DocDrop, DraggedTab, EDGE, EDGE_STEP, FACE_R, FOOT, Glyph, Landing, Layout, Node, OVERLAP, PANE_MIN_H, PANE_MIN_W, Pane, Places, SETTINGS, SIDE, STRIP_H, STRIP_TOP, SavedNode, SavedTab, TAB_MAX_W, TAB_MIN_W, TITLE_W, TRASH, Tab, TabState, Zone, drop_bar, drop_shade, landing, non_settings, saved_target_of, scroll_by, strip_bar, target_of, zone_at};
@@ -546,7 +546,7 @@ impl Workspace {
     pub(crate) fn render_strip(&self, pane: u64, corner: bool, cx: &mut Context<Self>) -> AnyElement {
         // under the caption buttons (Windows, Linux) the strip keeps their room: the tabs and "+" end before them
         let right = if self.tabs.top_right() == pane { crate::ui::WINDOW_CONTROLS_W.max(8.) } else { 8. };
-        let left = if corner { theme::traffic_lights_w() + 4. + 28. } else { 0. };
+        let left = if corner { self.traffic_inset() + 4. + 28. } else { 0. };
         let Some(p) = self.tabs.pane_ix(pane).map(|i| &self.tabs.panes[i]) else { return div().into_any_element() };
         let focused = pane == self.tabs.focus;
         let page = if p.tabs.get(p.active).is_some_and(|t| t.state.is_none() && self.view == View::Doc) { crate::editor_theme::Theme::bg_body() } else { Theme::bg_body() };
@@ -699,7 +699,7 @@ impl Workspace {
             .gap(px(2.))
             .pr(px(right))
             .pt(px(STRIP_TOP))
-            .pl(px(if corner { theme::traffic_lights_w() } else { 0. }))
+            .pl(px(if corner { self.traffic_inset() } else { 0. }))
             // a step under the page and the tab in front
             .bg(strip_bg)
             .title_bar()
