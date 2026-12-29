@@ -6,7 +6,7 @@ use crate::ui::{TipExt, TitleBarExt};
 use crate::sidebar::{LIST_LIFT, SB_X, TOUCH_BUTTON_X, toggle_glyph};
 #[cfg(target_family = "wasm")]
 use crate::{shell::View, sidebar::SNAP_FOOT};
-use gpui::{prelude::FluentBuilder, *};
+use gpui::*;
 use web_time::Instant;
 use crate::sidebar_slide::{Slide, reduce_motion};
 
@@ -23,21 +23,12 @@ impl Workspace {
     /// Width of the fixed space rail, 0 when it is not shown.
     pub(crate) fn space_rail_w(&self) -> f32 { if self.space_rail_on() { SPACE_RAIL_W } else { 0. } }
 
-    /// The directory panel is floating / auto-hidden: not in the layout; shown over the page while the pointer is on the rail or the panel.
-    pub(crate) fn space_rail_auto(&self) -> bool { self.space_rail_on() && crate::prefs::prefs().sidebar_auto_hide }
-
-    /// The directory panel takes room in the layout (pinned open).
-    pub(crate) fn dir_pinned(&self) -> bool { self.sidebar_open && !self.space_rail_auto() }
-
-    /// The directory panel can be used right now: pinned open, or the rail's auto-hidden panel while it is shown.
-    pub(crate) fn dir_shown(&self) -> bool { self.dir_pinned() || (self.space_rail_auto() && self.auto_dir_open) }
-
     /// The space the rail and the directory show: the top-level folder of the page in front, else the active one, else the first.
     pub(crate) fn space_active(&self) -> Option<String> {
         let tops = self.store.shown_tops();
         let page = match self.view { crate::shell::View::Doc => self.current.as_deref(), crate::shell::View::Folder => self.folder_current.as_deref(), _ => None }
             .and_then(|id| self.store.top_of(id));
-        page.or_else(|| self.store.active_top()).filter(|k| tops.iter().any(|t| t.0 == *k)).or_else(|| tops.first().map(|t| t.0.clone()))
+        page.or_else(|| self.space_tabs_active.clone()).or_else(|| self.store.active_top()).filter(|k| tops.iter().any(|t| t.0 == *k)).or_else(|| tops.first().map(|t| t.0.clone()))
     }
 
     /// How far the main pane's header keeps clear of the traffic lights: with the rail they stand over the rail, so only what sticks out past it.
@@ -66,11 +57,6 @@ impl Workspace {
     /// The sidebar shown or hidden by hand: new main windows open as it was left (#510). A window
     /// too narrow for it, 专注模式 and a rename revealing a row change it for the moment only.
     pub(crate) fn set_sidebar(&mut self, open: bool, cx: &mut Context<Self>) {
-        // The rail's 自动隐藏 directory is not part of the layout: opening it shows the overlay, closing it hides the overlay.
-        if self.space_rail_auto() {
-            if self.auto_dir_open != open { self.auto_dir_open = open; cx.notify(); }
-            return;
-        }
         self.begin_slide(open);
         self.sidebar_open = open;
         if crate::prefs::prefs().sidebar_closed == open { self.set_pref(|p| p.sidebar_closed = !open, cx) } else { cx.notify() }
@@ -113,7 +99,7 @@ impl Workspace {
 
     /// What the sidebar takes from the pane's width: nothing when closed or a drawer.
     pub(crate) fn sidebar_room(&self, window: &Window) -> f32 {
-        self.notes.width + if self.space_rail_on() && !self.drawer(window) { SPACE_RAIL_W } else { 0. } + if self.dir_pinned() && !self.drawer(window) { self.sidebar_w(window) } else { 0. }
+        self.notes.width + if self.space_rail_on() && !self.drawer(window) { SPACE_RAIL_W } else { 0. } + if self.sidebar_open && !self.drawer(window) { self.sidebar_w(window) } else { 0. }
     }
 
     /// The drawer: the sidebar over the note, a scrim behind it that closes it when tapped.
@@ -183,10 +169,9 @@ impl Workspace {
 
     /// Width handle: a 15px hit strip straddling the sidebar edge (6px inside,
     /// 9px over the note's margin). Borderless like the sidebar: only the
-    /// cursor changes, and a faint line shows while dragging.
+    /// cursor changes; no line is drawn on hover or while dragging.
     pub(crate) fn render_resize_handle(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let w = self.sidebar_w(window);
-        let dragging = self.sidebar_drag;
         div()
             .id("sidebar-resize")
             .absolute()
@@ -196,17 +181,6 @@ impl Workspace {
             .w(px(15.))
             .group("sidebar-resize")
             .cursor(CursorStyle::ResizeLeftRight)
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .left(px(5.))
-                    .w(px(2.))
-                    .rounded(px(1.))
-                    .when(dragging, |d| d.bg(Theme::primary()))
-                    .group_hover("sidebar-resize", |s| s.bg(Theme::primary())),
-            )
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |ws, _, window, cx| {

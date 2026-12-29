@@ -12,7 +12,7 @@ impl Workspace {
         if (!page && !self.focus.is_focused(window)) || self.layer_open(window) || self.rename.is_some()
             || self.row_menu.is_some() || self.create.read(cx).open.is_some() || self.doc_menu || self.mode_menu
             || self.history_open(cx) || self.focus_mode.on() { return false }
-        let tree = !page && self.dir_shown() && self.batch.read(cx).tree_focus;
+        let tree = !page && self.sidebar_open && self.batch.read(cx).tree_focus;
         let ids = if tree {
             self.sidebar_scope(cx)
         } else if self.view == View::Folder && let Some(folder) = self.folder_current.clone() {
@@ -47,7 +47,7 @@ impl Workspace {
 
     /// A key with the keys on the sidebar: true when the tree took it.
     pub(crate) fn tree_key(&mut self, k: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if !self.dir_shown() || self.focus_mode.on() || self.rename.is_some() || self.row_menu.is_some() || self.create.read(cx).open.is_some() { return false }
+        if !self.sidebar_open || self.focus_mode.on() || self.rename.is_some() || self.row_menu.is_some() || self.create.read(cx).open.is_some() { return false }
         let m = &k.modifiers;
         let menu = (k.key == "f10" && m.shift && !m.platform && !m.control && !m.alt) || k.key == "menu";
         if !menu && (m.modified() && !(m.shift && k.key == "f10")) { return false }

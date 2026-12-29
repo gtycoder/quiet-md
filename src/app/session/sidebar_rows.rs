@@ -337,7 +337,7 @@ impl Workspace {
             self.batch.update(cx, |b, _| b.tree_focus = false);
             return
         }
-        if !self.drawer(window) && self.dir_shown() && self.confirm.is_none() && self.rename.is_none() {
+        if !self.drawer(window) && self.sidebar_open && self.confirm.is_none() && self.rename.is_none() {
             self.sidebar.update(cx, |s, _| s.cursor = Some(id.to_string()));
             self.batch.update(cx, |b, _| b.tree_focus = true);
             window.focus(&self.focus, cx);

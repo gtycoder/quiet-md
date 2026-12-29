@@ -22,7 +22,7 @@ pub fn part<E: InteractiveElement>(e: E, handle: &FocusHandle, root: &FocusHandl
 impl Workspace {
     fn parts_shown(&self) -> Vec<Part> {
         let mut v = vec![];
-        if self.dir_shown() && !self.focus_mode.on() { v.push(Part::Sidebar); }
+        if self.sidebar_open && !self.focus_mode.on() { v.push(Part::Sidebar); }
         if self.notes.width > 0. { v.push(Part::Notes); }
         if self.view == View::Doc && !self.focus_mode.on() { v.push(Part::Header); }
         v.push(Part::Page);

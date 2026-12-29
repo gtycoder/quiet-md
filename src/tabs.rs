@@ -391,6 +391,24 @@ pub(crate) enum SavedNode {
 #[cfg_attr(test, derive(Debug, PartialEq))]
 pub(crate) struct SavedTab { #[serde(default, skip_serializing_if = "Option::is_none")] pub(crate) target: Option<String>, #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub(crate) pinned: bool }
 
+/// All top-level folders' tab layouts as written down (`Settings::tabs`): each space keeps its own tabs.
+#[derive(Serialize, Deserialize)]
+#[cfg_attr(test, derive(Debug, PartialEq))]
+pub(crate) struct SavedSpaces {
+    pub(crate) spaces: std::collections::BTreeMap<String, SavedNode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) active: Option<String>,
+}
+
+/// `Settings::tabs`: per-space tab layouts now, or the one window layout older versions wrote.
+#[derive(Serialize, Deserialize)]
+#[cfg_attr(test, derive(Debug, PartialEq))]
+#[serde(untagged)]
+pub(crate) enum SavedTabs {
+    Spaces(SavedSpaces),
+    Legacy(SavedNode),
+}
+
 // Keep the actual selected tab, even if another tab shows the same document (#932).
 pub(crate) fn restore_selection(tabs: &mut Vec<SavedTab>, active: usize, known: impl Fn(&Option<String>) -> bool) -> usize {
     let (mut original, mut kept, mut selected, mut gap) = (0, 0, None, 0);

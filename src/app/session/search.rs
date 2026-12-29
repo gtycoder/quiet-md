@@ -73,7 +73,7 @@ impl Workspace {
             && let (Some(id), Some(ed)) = (&self.current, &self.editor) {
             live.push((id.clone(), ed.clone()));
         }
-        for s in self.tabs.panes.iter().flat_map(|p| p.tabs.iter()).filter_map(|t| t.state.as_ref()) {
+        for s in self.all_layouts().flat_map(|l| l.panes.iter()).flat_map(|p| p.tabs.iter()).filter_map(|t| t.state.as_ref()) {
             if s.unsaved && s.versions.read(cx).preview.is_none()
                 && let (Some(id), Some(ed)) = (&s.current, &s.editor) {
                 live.push((id.clone(), ed.clone()));
