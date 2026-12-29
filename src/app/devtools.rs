@@ -253,6 +253,7 @@ pub fn start(window: &mut Window, cx: &mut App) {
                         let w = w.read(cx);
                         let e = w.editor.as_ref()?.read(cx);
                         let focus = if w.search.read(cx).is_focused(window) { "search" }
+                            else if rest.trim().starts_with("notes-") && w.notes.width > 0. && w.notes.focus.is_focused(window) { "notes" }
                             else if w.view == crate::shell::View::Settings && w.focus.is_focused(window) { "settings" }
                             else { "other" };
                         Some((w.reading(), e.read_only, w.previewing(cx), focus))
@@ -261,6 +262,8 @@ pub fn start(window: &mut Window, cx: &mut App) {
                         "editing" => (false, false, false, "other"),
                         "settings" => (false, false, false, "settings"),
                         "preview" => (false, true, true, "other"),
+                        "notes-reading" => (true, true, false, "notes"),
+                        "notes-editing" => (false, false, false, "notes"),
                         "search-reading" => (true, true, false, "search"),
                         "search-editing" => (false, false, false, "search"),
                         _ => panic!("unknown reading-state {rest}"),

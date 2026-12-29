@@ -2598,7 +2598,7 @@ impl Editor {
             self.custom_pick = None;
             if self.color_field.focus_handle(cx).is_focused(window) { window.focus(&self.focus, cx); }
         }
-        if self.table_open() { return div().size_full().children(self.table_el()).into_any_element(); }
+        if self.table_open() { return div().size_full().children(self.table_el(window, cx)).into_any_element(); }
         // Which caption (if any) is being typed in this frame. Captions that
         // are not focused render their inline formulas instead of the source.
         let editing = self.captions.iter()
