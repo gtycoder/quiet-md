@@ -1,5 +1,15 @@
 # Development guidelines for contributors and agents
 
+## Branch policy — mandatory, read before any git work
+
+This fork keeps upstream code and our changes on separate branches. **Never merge our work into `main`.** `main` exists only to receive updates from the original project.
+
+- **`main` — upstream mirror only.** Do not commit our changes to it, merge `feat/space-rail` or `stable` into it, or push our work to it. Update it only by fast-forwarding to the upstream (`origin/main`).
+- **`feat/space-rail` — the one development branch.** All changes to the original project are made and tested here. Bring upstream updates in with `main` → `feat/space-rail`, never the reverse. `research/s3-sync-and-spaces` was fully contained here and deleted; do not recreate extra feature branches.
+- **`stable` — our stable/release branch.** Merge `feat/space-rail` into `stable` only after the changes are tested and stable. Packaging and releases are built from `stable`, never from `main`.
+
+Flow: upstream → `main` → `feat/space-rail` (develop and test) → `stable` (release). Commands and conflict rules are in [docs/BRANCHING.md](docs/BRANCHING.md).
+
 Read README.md and docs/ARCHITECTURE.md first. Keep AGENTS.md and CLAUDE.md identical whenever you edit either file.
 
 ## Current focus: preparing the first open-source release
