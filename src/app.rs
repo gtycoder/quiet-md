@@ -69,6 +69,14 @@ const SAVE_DELAY: Duration = Duration::from_millis(500);
 const SAVE_DELAY_WATCHED: Duration = Duration::from_millis(300);
 const SAVE_MAX_DELAY: Duration = Duration::from_secs(2);
 
+// The running job already holds the earlier edits. Start the next deadline
+// at the first keystroke since that copy, not at the expired deadline (#956).
+fn save_timing(dirty: Option<Instant>, started: Option<Instant>, now: Instant, watched: bool) -> (Instant, Duration) {
+    let since = dirty.filter(|t| started.is_none_or(|start| *t > start)).unwrap_or(now);
+    let left = SAVE_MAX_DELAY.saturating_sub(now.saturating_duration_since(since));
+    (since, if watched { SAVE_DELAY_WATCHED } else { SAVE_DELAY }.min(left))
+}
+
 
 
 thread_local! {
@@ -577,6 +585,7 @@ pub struct Workspace {
     pub(crate) tab_pending: Option<String>,
     pub status: SaveStatus,
     pub row_menu: Option<RowMenu>,
+    picking_folders: bool,
     /// The document and its folder's count of conflict records the editor's bars were read for.
     pub conflicts_for: Option<(String, usize)>,
     pub rename: Option<Rename>,
@@ -911,6 +920,7 @@ impl Workspace {
             preloaded: None,
             status: SaveStatus::Idle,
             row_menu: None,
+            picking_folders: false,
             conflicts_for: None,
             rename: None,
             file_history: Default::default(),
@@ -1352,7 +1362,12 @@ impl Workspace {
                 let wait = read.first_part().is_some_and(|n| top.is_some_and(|(ix, _)| ix + 64 >= n));
                 self.store.finish_markdown_load(id, read, shared, wait)
             }),
+            #[cfg(target_family = "wasm")]
             None => self.store.load_for_edit(id, shared).map(|d| (d, None)),
+            #[cfg(not(target_family = "wasm"))]
+            None => self.store.with(Some(id), |s| s.load_for_autosave(id, shared, |prepare| {
+                cx.background_spawn(async move { prepare() }).detach();
+            })).map(|d| (d, None)),
         };
         let (doc, rest) = match loaded {
             Ok((d, r)) => (Ok(d), r),
@@ -1881,7 +1896,13 @@ impl Workspace {
         let row = r.id.clone();
         let r = Rename { id: self.note_or(&r.id), ..r };
         if commit && old.is_some_and(|o| o != title) {
-            if let Some(peer) = self.document_peers(&r.id, window, cx).first() {
+            // A tab behind (this window's or another's) holds a parked editor: its Changed is its
+            // tab's, ignored while it is behind, so setting the title there saves nothing. It takes
+            // the title in memory and the rename is made below, which writes the file and reports
+            // a failure like any other sidebar rename.
+            let parked: Vec<Entity<Editor>> = self.parked_editors(&r.id).into_iter()
+                .chain(Self::other_workspaces(cx).into_iter().flat_map(|w| w.read(cx).parked_editors(&r.id))).collect();
+            if let Some(peer) = self.document_peers(&r.id, window, cx).into_iter().find(|p| !parked.contains(p)) {
                 peer.update(cx, |e, cx| e.set_title(&title, cx));
             } else {
                 // The open document's words are on disk before its file is written with the new title.
@@ -1889,6 +1910,7 @@ impl Workspace {
                 // Shown now, written off this thread (`tree_writes.rs`); a failure comes back to this field.
                 self.rename_ahead(&row, &r.id, &title, cx);
             }
+            for peer in parked { peer.update(cx, |e, cx| e.receive_file_title(&title, cx)); }
         }
         // the keys back to the sidebar, as VS Code's Explorer keeps them: ⌘Z right away undoes the rename
         if refocus { window.focus(&self.focus, cx); }
@@ -2012,16 +2034,12 @@ impl Workspace {
     pub(crate) fn schedule_save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.previewing(cx) { return }
         self.status = SaveStatus::Saving;
-        if !self.unsaved || self.dirty_since.is_none() {
-            self.dirty_since = Some(Instant::now());
-        }
-        self.unsaved = true;
-        // Each edit replaces the timer (dropping a Task cancels it), so steady
-        // typing would put the save off for as long as it lasts: the deadline
-        // caps that at SAVE_MAX_DELAY after the oldest unsaved edit.
-        let left = SAVE_MAX_DELAY.saturating_sub(self.dirty_since.map_or(Duration::ZERO, |t| t.elapsed()));
+        let dirty = if self.unsaved { self.dirty_since } else { None };
+        let started = self.editor.as_ref().and_then(|ed| self.autosave.started_for(ed));
         let watched = self.current.as_ref().and_then(|id| self.store.file_path(id)).is_some_and(|p| crate::cloud::Cloud::watched(&p, cx));
-        let delay = if watched { SAVE_DELAY_WATCHED } else { SAVE_DELAY }.min(left);
+        let (since, delay) = save_timing(dirty, started, Instant::now(), watched);
+        self.dirty_since = Some(since);
+        self.unsaved = true;
         // Keep the list title live while typing; the body/snippet updates on save.
         if let (Some(id), Some(ed)) = (&self.current, &self.editor) {
             let title = ed.read(cx).core.doc.title.text.clone();
@@ -2120,7 +2138,7 @@ impl Workspace {
     /// revision in each of them before a sibling's pending autosave can run.
     fn adopt_external(&mut self, id: &str, doc: crate::model::Document, cx: &mut Context<Self>) {
         #[cfg(target_family = "wasm")]
-        let before = self.editor.as_ref().map(|e| e.read(cx).core.doc.clone());
+        let before = self.editor.as_ref().filter(|_| self.current.as_deref() == Some(id)).map(|e| e.read(cx).core.doc.clone());
         let core = fdl_core::editor::core::Core::new(doc);
         let html = self.store.loaded_html(id);
         let receive = |e: &mut Editor, cx: &mut Context<Editor>| {
@@ -2128,13 +2146,17 @@ impl Workspace {
             e.receive_markdown(&core, cx);
         };
         let install = |w: &mut Self, cx: &mut Context<Self>| {
-            let shown = w.versions.update(cx, |v, _| v.preview.as_mut().map(|p| p.core = core.clone()).is_some());
-            // a version on screen: the live text it goes back to is what changed
-            if !shown && let Some(ed) = &w.editor { ed.update(cx, receive); }
-            w.save_task = None;
-            w.unsaved = false;
-            w.dirty_since = None;
-            w.status = SaveStatus::Saved;
+            // An external revision in the adjacent pane must leave the front
+            // document's editor, undo history and pending autosave untouched.
+            if w.current.as_deref().is_some_and(|c| w.store.same_file(c, id)) {
+                let shown = w.versions.update(cx, |v, _| v.preview.as_mut().map(|p| p.core = core.clone()).is_some());
+                // a version on screen: the live text it goes back to is what changed
+                if !shown && let Some(ed) = &w.editor { ed.update(cx, receive); }
+                w.save_task = None;
+                w.unsaved = false;
+                w.dirty_since = None;
+                w.status = SaveStatus::Saved;
+            }
             if let Some(entry) = w.entries.edit().iter_mut().find(|e| e.id == id) {
                 entry.title = core.doc.title.text.clone();
                 entry.body = core.doc.plain_text().into();
@@ -3632,6 +3654,26 @@ fn check_save_safety_after(cx: &mut App) {
 pub(crate) fn side_insets(safe: Edges<Pixels>, drawer: bool, sidebar_open: bool) -> (f32, f32, f32) {
     let (l, r) = (f32::from(safe.left).max(0.), f32::from(safe.right).max(0.));
     if drawer || !sidebar_open { (0., l, r) } else { (l, 0., r) }
+}
+
+#[cfg(test)]
+mod save_timing_tests {
+    use super::{Duration, Instant, SAVE_DELAY, SAVE_DELAY_WATCHED, SAVE_MAX_DELAY, save_timing};
+
+    #[test]
+    fn typing_during_autosave_gets_one_new_deadline() {
+        let first = Instant::now();
+        let start = first + SAVE_MAX_DELAY;
+        let tick = Duration::from_millis(100);
+        assert_eq!(save_timing(Some(first), None, start, false), (first, Duration::ZERO));
+        let next = start + tick;
+        assert_eq!(save_timing(Some(first), Some(start), next, false), (next, SAVE_DELAY));
+        assert_eq!(save_timing(Some(next), Some(start), next + tick, true), (next, SAVE_DELAY_WATCHED));
+        // The previous job landed. Continued typing still cannot push
+        // this batch past the deadline, even while another device watches.
+        assert_eq!(save_timing(Some(next), None, next + SAVE_MAX_DELAY - tick, true), (next, tick));
+        assert_eq!(save_timing(Some(next), None, next + SAVE_MAX_DELAY, false), (next, Duration::ZERO));
+    }
 }
 
 #[cfg(test)]

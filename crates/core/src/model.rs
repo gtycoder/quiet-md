@@ -449,6 +449,8 @@ pub enum Align {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct TableCell {
+    /// Markdown :--- explicitly opts out of the theme's horizontal alignment.
+    pub explicit_left: bool,
     pub blocks: Vec<Block>,
     pub bg: Option<ColorName>,
     pub valign: Option<String>,
@@ -459,6 +461,7 @@ pub struct TableCell {
 impl TableCell {
     pub fn empty() -> Self {
         TableCell {
+            explicit_left: false,
             blocks: vec![Block::text("")],
             bg: None,
             valign: None,
@@ -469,7 +472,7 @@ impl TableCell {
 
     /// A grid slot hidden under a merged cell (spans 0 × 0, no content).
     pub fn covered() -> Self {
-        TableCell { blocks: vec![], bg: None, valign: None, colspan: 0, rowspan: 0 }
+        TableCell { explicit_left: false, blocks: vec![], bg: None, valign: None, colspan: 0, rowspan: 0 }
     }
 
     pub fn is_covered(&self) -> bool {
