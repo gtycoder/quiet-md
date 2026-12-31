@@ -6,7 +6,7 @@ Branch policy for this fork (established 2026-12-31). **Read this before any git
 
 | Branch | Role | How it changes |
 |---|---|---|
-| `main` | Upstream mirror only. | Fast-forwarded to the original project's `main` (`origin/main`, or `upstream/main` if an upstream remote is added). Never contains our changes. |
+| `main` | Upstream mirror only. | Fast-forwarded via GitHub's **Sync fork** from upstream `s1dashu/quiet-md`; protected on GitHub (see below). Never contains our changes. |
 | `feat/space-rail` | Our single development branch. | Our commits and merges of `main` into it. All development and testing happen here. |
 | `stable` | Our stable/release branch. | Only merges from `feat/space-rail` after testing. Packaging and releases are built from here. |
 
@@ -25,14 +25,15 @@ The former `research/s3-sync-and-spaces` branch was fully contained in `feat/spa
 ### 1. Pull upstream updates into development
 
 ```sh
+# On GitHub: open the fork and use Sync fork → Update branch so origin/main fast-forwards from s1dashu/quiet-md.
 git fetch origin
 git checkout main
-git pull --ff-only origin main   # or fast-forward from the upstream remote; main stays upstream-only
+git pull --ff-only origin main   # main stays upstream-only; direct pushes are rejected by protection
 git checkout feat/space-rail
 git merge main                    # resolve conflicts on feat/space-rail, never on main
 ```
 
-If an `upstream` remote is added later, fetch it and fast-forward `main` from `upstream/main` with the same rule.
+Currently only `origin` is configured and `origin/main` mirrors `s1dashu/quiet-md`; update it with GitHub's Sync fork (allowed by the protection's Allow fork syncing rule). Never push our work to `main`.
 
 ### 2. Develop and test on `feat/space-rail`
 
@@ -69,5 +70,11 @@ Check out `stable`, run the checks and packaging/release steps from that branch,
 
 ## GitHub safeguards
 
-Keep `main` protected on GitHub: disallow direct pushes from this fork and disallow merging our branches or pull requests into it. Any pull request for our work targets `feat/space-rail` or `stable`, never `main`.
+`main` is protected on GitHub by the classic rule `main` (created 2026-12-31; visible at https://github.com/gtycoder/quiet-md/settings/branches):
 
+- **Lock branch** — read-only: pushes and merges into `main` are rejected for everyone, including the repository owner.
+- **Allow fork syncing** — GitHub's Sync fork can still fast-forward `main` from upstream `s1dashu/quiet-md`.
+- **Do not allow bypassing the above settings** — the rule applies to admins too.
+- Force pushes and deletions are disabled, and pull requests from our branches must never target `main`.
+
+Any pull request for our work targets `feat/space-rail` or `stable`, never `main`.
