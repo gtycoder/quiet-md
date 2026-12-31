@@ -192,6 +192,7 @@ This approach copies the entire document at each history step. A historical benc
 | `comments.rs` | 评论: threads (`Thread`, `Reply`), anchors (`spans`, `refit`, `strip`), text quotes (`Quote`, `extract`, `apply`), the three-way merge of threads (`merge3`) and the Markdown sidecar (`Sidecar`). See "Comments" above |
 | `pins.rs` | 置顶's own order across every top-level folder: each pin's `pin_order` key, new pins on top, keys for a drag that move only the moved pin. See docs/FORMAT.md |
 | `top_folders.rs` | `TopFolders`: the top-level folders the sidebar lists (`TopFolder`, each its own `Store` and `.quiet/`), this computer's list of them (`folders.json`), nesting checks and ids unique across them. See docs/design/workspaces.md |
+| `space.rs` | The six fixed spaces (`Space`) and the role a top-level folder's `.quiet/space.json` gives it. See docs/design/six-spaces.md |
 | `paste.rs` | HTML and Markdown to blocks, shared by paste and import |
 | `markdown.rs` | Markdown export |
 | `clip_html.rs` | Copied blocks as HTML for other apps, and Windows' CF_HTML envelope (written on copy, unwrapped on paste) |

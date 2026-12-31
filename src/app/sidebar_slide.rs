@@ -9,27 +9,86 @@ use crate::{shell::View, sidebar::SNAP_FOOT};
 use gpui::*;
 use web_time::Instant;
 use crate::sidebar_slide::{Slide, reduce_motion};
+use fdl_core::space::Space;
 
 /// The fixed rail of spaces (top-level folders) at the window's left in the main window (docs/research/spaces-and-tabs.md).
-pub(crate) const SPACE_RAIL_W: f32 = 56.;
+/// 34, aligned with Lakex's activity rail; a 28pt space button sits 3pt in from each side.
+pub(crate) const SPACE_RAIL_W: f32 = 34.;
 
 impl Workspace {
-    /// The space rail: shown in the main window's library view when two or more top-level folders are open.
+    /// The space rail: the six fixed spaces, shown in the main window's library view.
     pub(crate) fn space_rail_on(&self) -> bool {
         !cfg!(mobile) && !cfg!(target_family = "wasm") && self.frame == crate::quick_note::Frame::Main && !self.focus_mode.on() && self.notes.width <= 0.
-            && !matches!(self.view, crate::shell::View::Settings | crate::shell::View::Trash) && self.store.shown_tops().len() >= 2
+            && !matches!(self.view, crate::shell::View::Settings | crate::shell::View::Trash)
     }
 
     /// Width of the fixed space rail, 0 when it is not shown.
     pub(crate) fn space_rail_w(&self) -> f32 { if self.space_rail_on() { SPACE_RAIL_W } else { 0. } }
 
-    /// The space the rail and the directory show: the top-level folder of the page in front, else the active one, else the first.
-    pub(crate) fn space_active(&self) -> Option<String> {
-        let tops = self.store.shown_tops();
-        let page = match self.view { crate::shell::View::Doc => self.current.as_deref(), crate::shell::View::Folder => self.folder_current.as_deref(), _ => None }
-            .and_then(|id| self.store.top_of(id));
-        page.or_else(|| self.space_tabs_active.clone()).or_else(|| self.store.active_top()).filter(|k| tops.iter().any(|t| t.0 == *k)).or_else(|| tops.first().map(|t| t.0.clone()))
+    /// The directory is floating (not pinned): collapsed, shown as a hover preview over the page.
+    pub(crate) fn dir_peek(&self) -> bool { self.space_rail_on() && self.space_has_directory() && !self.sidebar_open && self.auto_dir_open }
+
+    /// The top pin: pin the directory (docked), or let it go (collapsed; the rail floats it back on hover).
+    pub(crate) fn toggle_dir_pin(&mut self, cx: &mut Context<Self>) {
+        self.auto_dir_open = false;
+        let open = !self.sidebar_open;
+        if open { self.rail_hover_muted = false; }
+        self.set_sidebar(open, cx);
+        cx.notify();
     }
+
+    /// One-click collapse / expand of the directory (`from_rail`: pressed on the rail, so the pointer resting
+    /// there must not float it straight back). A floating preview is pinned rather than closed: the click
+    /// must leave the directory open, or the rail could never open it with a pointer.
+    pub(crate) fn toggle_dir(&mut self, from_rail: bool, cx: &mut Context<Self>) {
+        self.auto_dir_open = false;
+        let open = !self.sidebar_open;
+        if open { self.rail_hover_muted = false; } else if from_rail { self.rail_hover_muted = true; }
+        self.set_sidebar(open, cx);
+        cx.notify();
+    }
+
+    /// The pointer moved: with the directory collapsed, hovering the rail floats the directory over the
+    /// page; moving away from the rail and the floating panel lets it go again.
+    pub(crate) fn track_rail_hover(&mut self, pos: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.space_rail_on() || self.drawer(window) || self.sidebar_drag {
+            self.rail_hover_muted = false;
+            if self.auto_dir_open { self.auto_dir_open = false; cx.notify(); }
+            return;
+        }
+        let x = f32::from(pos.x);
+        let y = f32::from(pos.y);
+        let rail = SPACE_RAIL_W;
+        let in_rail = x <= rail && y >= crate::design::HEADER_H;
+        let in_panel = self.dir_peek() && x <= rail + self.sidebar_w(window);
+        if self.sidebar_open { self.auto_dir_open = false; return; }
+        if !in_rail && !in_panel { self.rail_hover_muted = false; }
+        if in_rail && !in_panel && !self.rail_hover_muted {
+            if !self.auto_dir_open { self.auto_dir_open = true; cx.notify(); }
+        } else if self.auto_dir_open && !in_rail && !in_panel {
+            self.auto_dir_open = false;
+            cx.notify();
+        }
+    }
+
+    /// The space in front: the one chosen, else the space of the page in front, else the library.
+    pub(crate) fn space_active(&self) -> Option<String> {
+        if let Some(k) = self.space_tabs_active.as_deref().filter(|k| Space::from_id(k).is_some()) { return Some(k.to_string()) }
+        let page = match self.view { crate::shell::View::Doc => self.current.as_deref(), crate::shell::View::Folder => self.folder_current.as_deref(), _ => None }
+            .and_then(|id| self.page_space(id));
+        page.or_else(|| Some(Space::Library.id().to_string()))
+    }
+
+    /// The space in front, as a `Space` (the library when nothing says otherwise).
+    pub(crate) fn space_active_kind(&self) -> Space { self.space_active().as_deref().and_then(Space::from_id).unwrap_or(Space::Library) }
+
+    /// The open top-level folders of the space in front: one for the library, 小记 and 日记; every
+    /// directory for 本地文件; none for the virtual spaces.
+    pub(crate) fn active_space_tops(&self) -> Vec<String> { self.store.space_top_keys(self.space_active_kind()) }
+
+    /// Whether the space in front has a directory bar: the four folder-backed spaces do; the two
+    /// virtual spaces do not.
+    pub(crate) fn space_has_directory(&self) -> bool { self.space_active_kind().is_folder() }
 
     /// How far the main pane's header keeps clear of the traffic lights: with the rail they stand over the rail, so only what sticks out past it.
     pub(crate) fn traffic_inset(&self) -> f32 {
@@ -57,6 +116,7 @@ impl Workspace {
     /// The sidebar shown or hidden by hand: new main windows open as it was left (#510). A window
     /// too narrow for it, 专注模式 and a rename revealing a row change it for the moment only.
     pub(crate) fn set_sidebar(&mut self, open: bool, cx: &mut Context<Self>) {
+        self.auto_dir_open = false;
         self.begin_slide(open);
         self.sidebar_open = open;
         if crate::prefs::prefs().sidebar_closed == open { self.set_pref(|p| p.sidebar_closed = !open, cx) } else { cx.notify() }
@@ -136,7 +196,7 @@ impl Workspace {
     pub(crate) fn sidebar_header(&self, first: Option<impl IntoElement>, cx: &mut Context<Self>) -> Div {
         let toggle = crate::ui::header_icon("collapse-sidebar", toggle_glyph(true))
             .tip(crate::l10n::tr("收起侧栏", "Hide sidebar"), Some(crate::shortcuts::hint("workspace::ToggleSidebar", "⌘ + ⌥ + B")))
-            .on_click(cx.listener(|w, _, _, cx| w.set_sidebar(false, cx)));
+            .on_click(cx.listener(|w, _, _, cx| w.toggle_dir(false, cx)));
         let head = div()
             .h(px(crate::design::HEADER_H))
             .mb(px(LIST_TOP))
@@ -144,6 +204,13 @@ impl Workspace {
             .flex()
             .items_center()
             .title_bar();
+        // With the space rail, the pin in the directory toolbar closes the directory; it comes back from
+        // the rail (the current space), the page header's opener, or ⌘⌥B, so no second control here.
+        if self.space_rail_on() {
+            return head.pl(px((theme::traffic_lights_w() - SPACE_RAIL_W).max(SB_X))).pr(px(SB_X + 4.))
+                .child(div().flex_1())
+                .children(crate::app::settings::update_pill(cx));
+        }
         if crate::design::touch() { return head.pl(px(TOUCH_BUTTON_X)).pr(px(SB_X + 4.)).child(div().flex_1())
             .child(div().flex_none().flex().items_center().gap(px(crate::design::HEADER_ACTIONS_GAP)).children(first).child(toggle)); }
         if !theme::traffic_lights() {
@@ -157,7 +224,7 @@ impl Workspace {
         // stays put as the sidebar opens and closes; `first` keeps the sidebar's right end.
         let toggle = crate::ui::sidebar_opener("collapse-sidebar").ml(px(4.)).icon(toggle_glyph(true))
             .tip(crate::l10n::tr("收起侧栏", "Hide sidebar"), Some(crate::shortcuts::hint("workspace::ToggleSidebar", "⌘ + ⌥ + B")))
-            .on_click(cx.listener(|w, _, _, cx| w.set_sidebar(false, cx)));
+            .on_click(cx.listener(|w, _, _, cx| w.toggle_dir(false, cx)));
         head.pl(px(if self.space_rail_on() { (theme::traffic_lights_w() - SPACE_RAIL_W).max(SB_X) } else { theme::traffic_lights_w() }))
             .pr(px(SB_X + 4.))
             .child(toggle)

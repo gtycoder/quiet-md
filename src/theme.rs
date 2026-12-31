@@ -513,6 +513,9 @@ impl Theme {
         if crate::platform::glass() { ca(craft::WINDOW, if dark() { 0.82 } else { 0. }) } else if crate::theme::glass() { ca(craft::WINDOW, 0.84) } else { ca(craft::WINDOW, 1.) }
     }
 
+    /// The window grey, always opaque: the floating directory's own surface over the page.
+    pub fn window_solid() -> Hsla { ca(craft::WINDOW, 1.) }
+
     /// Sidebar row label: text at 85%; dark: shadcn's `sidebar-foreground` (`foreground`), the
     /// adapted ink at 85% read faint on the dark glass (2026-11-26).
     pub fn sidebar_text() -> Hsla { if dark() { fg_dark(neutral::N50) } else { ca(craft::N900, 0.85) } }
@@ -722,7 +725,8 @@ pub fn callout_border_swatch(name: &str) -> Option<Hsla> {
 /// margins, the sidebar is a drawer, settings go list then page. Desktop windows never count, however
 /// narrow; a browser window does, as a phone's browser is one (the web client follows the native app).
 pub fn compact(width: f32) -> bool { (cfg!(mobile) || cfg!(target_arch = "wasm32")) && width < 600. }
-pub const SIDEBAR_WIDTH: f32 = 280.0;
+/// The directory's width when none was dragged, aligned with Lakex's 252.
+pub const SIDEBAR_WIDTH: f32 = 252.0;
 pub const SIDEBAR_MIN: f32 = 240.0;
 pub const SIDEBAR_MAX: f32 = 800.0;
 /// The editor keeps at least this much room when the sidebar is dragged wider.

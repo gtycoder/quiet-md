@@ -16,6 +16,7 @@ Quiet.md/
 ├── .assets/                Images and attachments from before, or with 图片存放位置 set to 顶层文件夹; previews in .assets/thumbs
 └── .quiet/                 Application data
     ├── format.json         {"format": 6}, the layout version (library_paths::FORMAT)
+    ├── space.json          {"v": 1, "space": "library"}, which of the six spaces this folder belongs to (six-spaces.md); ignored by older builds
     ├── meta/<device id>/   Attached metadata, a folder per device (below): device.json and shards 00.json … 3f.json
     ├── meta/<device id>/<nn>.json.bak  That shard's previous version
     ├── meta/<device id>.json  FORMAT 5: the device's metadata in one file (another device not yet on shards)

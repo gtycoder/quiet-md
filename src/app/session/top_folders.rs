@@ -5,6 +5,7 @@ use crate::app::Workspace; use crate::shell::{RowMenu, View};
 use crate::l10n::tr;
 use crate::ui::ToastKind;
 use fdl_core::top_folders::{AddError, RenameError};
+use fdl_core::space::Space;
 use fdl_core::shown::Survey;
 use gpui::*;
 use std::path::PathBuf;
@@ -113,10 +114,12 @@ impl Workspace {
     }
 
     fn add_folders_now(&mut self, dirs: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+        let mut last = None;
         for d in dirs {
             match self.store.add_folder(d) {
                 Ok(key) => {
                     self.folder_added(&key, window, cx);
+                    last = Some(key.clone());
                     // 打开 is not 导入: say that nothing was copied.
                     let msg = crate::localized_format!("已原位打开「{}」", "Opened “{}” in place", self.folder_name(&key));
                     self.show_toast(&msg, cx);
@@ -124,6 +127,52 @@ impl Workspace {
                 Err(e) => self.add_failed(e, cx),
             }
         }
+        if let Some(key) = last { self.reveal_space_of_top(&key, window, cx); }
+    }
+
+    /// Bring the space top-level folder `key` belongs to forward (with the rail on), opening its
+    /// folder page when that space had no tabs yet.
+    fn reveal_space_of_top(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.space_rail_on() { return; }
+        let Some(space) = self.store.space_of_top(key) else { return; };
+        let had = self.space_tabs.contains_key(space.id());
+        if self.current_space_key().as_deref() != Some(space.id()) && !self.switch_space_tabs(space.id(), window, cx) { return; }
+        let row = crate::shared_store::top_row(key);
+        self.sidebar.update(cx, |s, _| { s.folded_tops.remove(key); s.expanded.insert(row.clone()); });
+        if !had {
+            if self.entries.iter().any(|e| e.id == row) { self.open_in(&row, crate::tabs::OpenIn::Here, window, cx); }
+            else { self.pending_reveal = Some(row); }
+        }
+        self.rail_space = Some(space.id().to_string());
+        cx.notify();
+    }
+
+    /// A folder for 小记 or 日记, made beside the library the first time the space is used. Their
+    /// role is written into it, and the folder is listed at once. `None`: could not be made.
+    pub(crate) fn ensure_space_folder(&mut self, space: Space, _window: &mut Window, cx: &mut Context<Self>) -> Option<String> {
+        if let Some(k) = self.store.top_for_space(space) { return Some(k); }
+        if !matches!(space, Space::QuickNotes | Space::Diary) { return None; }
+        let library = self.store.top_for_space(Space::Library)?;
+        let base = self.store.top_path(&library).and_then(|p| p.parent().map(|p| p.to_path_buf()))
+            .or_else(|| crate::store::Store::default_dir().parent().map(|p| p.to_path_buf()))
+            .unwrap_or_else(crate::store::Store::default_dir);
+        let name = crate::spaces::label(space);
+        let (mut n, mut dir) = (2, base.join(name));
+        while dir.exists() { dir = base.join(format!("{name} {n}")); n += 1; }
+        if let Err(e) = std::fs::create_dir_all(&dir) { crate::logging::write(&format!("Could not make the {} folder: {e:#}", space.id())); return None; }
+        let key = match self.store.add_folder(&dir) {
+            Ok(k) => k,
+            Err(e) => { let _ = std::fs::remove_dir(&dir); crate::logging::write(&format!("Could not open the {} folder: {e}", space.id())); return None; }
+        };
+        if let Err(e) = self.store.set_folder_space(&key, space) { crate::logging::write(&format!("Could not give {} its space: {e:#}", space.id())); return None; }
+        // A new empty folder lists at once, not in the background: the space is entered right after this.
+        self.sidebar.update(cx, |s, _| s.folded_tops.remove(&key));
+        if self.store.set_active_top(&key) { cx.defer(crate::app::settings::top_switched); }
+        self.entries.set(self.store.list());
+        self.sort(cx);
+        self.show_store_warnings_from(&self.store.take_warnings(), cx);
+        cx.notify();
+        Some(key)
     }
 
     /// A cloud folder being downloaded into `dir` (`Cloud::download`): added as it is, without
@@ -353,6 +402,7 @@ impl Workspace {
             cloud,
             rule: !missing && cx.try_global::<crate::cloud::Cloud>().is_some(),
             held: crate::cloud::sync_first() && cx.try_global::<crate::cloud::Cloud>().is_some_and(|_| crate::cloud::Cloud::folder(key, cx).is_some()),
+            can_remove: self.store.space_of_top(key) == Some(Space::LocalFiles),
             pos: m.pos, corner: m.corner,
         };
         let more = self.sub_set(crate::app::session::row_more_sub(), cx);
@@ -363,6 +413,7 @@ impl Workspace {
 
     /// The sidebar with no top-level folder open (`folder_tops::empty_sidebar`).
     pub(crate) fn empty_sidebar(&self, cx: &mut Context<Self>) -> Div {
+        if self.space_rail_on() && self.space_active_kind() == Space::LocalFiles { return crate::folder_tops::empty_local_sidebar(&self.tops_to(cx)); }
         let cloud = crate::cloud::sync_first().then(|| {
             // None anywhere (the account answered, nothing in the cloud either): make the first one here.
             let s = crate::cloud::Cloud::status(cx);

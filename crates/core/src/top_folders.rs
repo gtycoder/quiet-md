@@ -4,6 +4,7 @@
 //! See docs/design/workspaces.md.
 
 use crate::store::{Entry, Store};
+use crate::space::Space;
 use crate::vfs::PathExt as _;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -38,6 +39,9 @@ pub struct TopFolder {
     pub path: PathBuf,
     pub store: Option<Store>,
     pub error: Option<String>,
+    /// The space this folder belongs to (`.quiet/space.json`), read as it opens.
+    /// `None` until `normalize_spaces` (or a role is set) has decided.
+    pub space: Option<Space>,
 }
 
 impl TopFolder {
@@ -228,7 +232,8 @@ impl TopFolders {
             }
             Err(e) => (None, Some(e.to_string())),
         };
-        self.folders.push(TopFolder { key: key.clone(), path, store, error });
+        let space = Space::read(&path);
+        self.folders.push(TopFolder { key: key.clone(), path, store, error, space });
         // Ids another top-level folder has too (a folder copied whole, a file at the same path in both).
         // Opened together at launch, which keeps them goes by the libraries alone, as on every device.
         self.separate(&key, |_, k| newcomer && k != key);
@@ -404,6 +409,7 @@ impl TopFolders {
     pub fn retry(&mut self, key: &str) {
         let Some(r) = self.folders.iter_mut().find(|r| r.key == key && r.store.is_none()) else { return };
         match Store::open_top_folder_as(&r.path, &r.key) { Ok(s) => { r.store = Some(s); r.error = None; } Err(e) => r.error = Some(e.to_string()) }
+        r.space = Space::read(&r.path);
     }
 
     /// 重命名 (2.11): top-level folder `key`'s folder takes `name` on disk, in the same
@@ -488,6 +494,49 @@ impl TopFolders {
     /// The first top-level folder that opened: where things go when nothing says otherwise.
     pub fn first(&self) -> Option<&TopFolder> { self.folders.iter().find(|r| r.store.is_some()) }
 
+    /// What space top-level folder `key` belongs to, as far as has been decided.
+    pub fn space_of(&self, key: &str) -> Option<Space> { self.folders.iter().find(|r| r.key == key).and_then(|r| r.space) }
+
+    /// The open top-level folder of `space`, if it has one (the first, for a space allowing several).
+    pub fn top_for_space(&self, space: Space) -> Option<&TopFolder> { self.folders.iter().find(|r| r.space == Some(space) && r.store.is_some()) }
+
+    /// The open top-level folders of `space`, in the sidebar's order.
+    pub fn tops_for_space(&self, space: Space) -> Vec<&TopFolder> { self.folders.iter().filter(|r| r.space == Some(space) && r.store.is_some()).collect() }
+
+    /// Write top-level folder `key`'s role into its folder's `.quiet/space.json` and keep it here.
+    pub fn set_space(&mut self, key: &str, space: Space) -> Result<()> {
+        let r = self.folders.iter_mut().find(|r| r.key == key).ok_or_else(|| anyhow::anyhow!("no top-level folder {key}"))?;
+        Space::write(&r.path, space)?;
+        r.space = Some(space);
+        Ok(())
+    }
+
+    /// Give every top-level folder its role: one Library (the first marked one, else the first open one),
+    /// at most one QuickNotes and one Diary (the first marked one), and LocalFiles for the rest. Existing
+    /// roles are written only when they change; an old folder with no marker becomes LocalFiles, except
+    /// the one chosen as the library. This is the one-time migration to the six spaces.
+    pub fn normalize_spaces(&mut self) {
+        if self.folders.is_empty() { return }
+        let library =
+            self.folders.iter().position(|r| r.space == Some(Space::Library))
+            .or(Some(0));
+        let (mut quick, mut diary) = (false, false);
+        for (i, r) in self.folders.iter_mut().enumerate() {
+            let wanted = if Some(i) == library { Space::Library } else {
+                match r.space {
+                    Some(Space::QuickNotes) if !quick => { quick = true; Space::QuickNotes }
+                    Some(Space::Diary) if !diary => { diary = true; Space::Diary }
+                    _ => Space::LocalFiles,
+                }
+            };
+            if r.space != Some(wanted) {
+                // A folder that cannot be written to still keeps its role for this run; the next start retries.
+                let _ = Space::write(&r.path, wanted);
+                r.space = Some(wanted);
+            }
+        }
+    }
+
     /// Where a 快速笔记 goes (2.8): top-level folder `chosen` (Settings › 文档库) while it
     /// is open, else the first that is; `None` with no top-level folder open.
     pub fn quick_note_folder(&self, chosen: &str) -> Option<&TopFolder> {
@@ -521,7 +570,7 @@ impl TopFolders {
             let dir = if self.fixed || cfg!(test) { self.loose_tmp.insert(crate::vfs::TestDir::new("quiet-md-loose")).to_path_buf() } else { Self::loose_dir() };
             crate::vfs::create_dir_all(&dir)?;
             let store = Store::open_at_as(dir.clone(), LOOSE_KEY)?;
-            self.loose = Some(TopFolder { key: LOOSE_KEY.into(), path: dir, store: Some(store), error: None });
+            self.loose = Some(TopFolder { key: LOOSE_KEY.into(), path: dir, store: Some(store), error: None, space: None });
         }
         self.loose.as_mut().and_then(|r| r.store.as_mut()).ok_or_else(|| anyhow::anyhow!("还没有打开任何文件夹"))
     }

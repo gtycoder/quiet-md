@@ -96,7 +96,8 @@ impl Workspace {
         };
         let Some(id) = id else { return };
         if self.focus_mode.on() { self.leave_focus(window, cx); }
-        self.set_sidebar(true, cx);
+        // Already floating over the page (the rail's hover preview): stay floating, just reveal and scroll.
+        if !self.dir_peek() { self.set_sidebar(true, cx); }
         self.reveal_sidebar_row(id, window, cx);
     }
 

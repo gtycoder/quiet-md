@@ -113,7 +113,8 @@ pub(crate) fn page_header_with(ws: &Workspace, title: impl IntoElement, left: f3
             d.child(
                 if ios { Button::ghost("open-sidebar").no_drag().icon(crate::sidebar::toggle_glyph(false)) } else { crate::ui::sidebar_opener("open-sidebar").ml(px(4.)) }
                     .tip(crate::l10n::tr("展开侧栏", "Show sidebar"), Some(crate::shortcuts::hint("workspace::ToggleSidebar", "⌘ + ⌥ + B")))
-                    .on_click(cx.listener(|w, _, _, cx| w.set_sidebar(true, cx))),
+                    .on_click(cx.listener(|w, _, _, cx| w.set_sidebar(true, cx)))
+                    .children(crate::devtools::anchor_probe("open-sidebar")),
             )
             // the sidebar's update button (a downloaded update), by its button while it is hidden, as on a document's header
             .children(if ios { None } else { crate::app::settings::update_pill(cx) }.map(|p| div().ml(px(crate::design::HEADER_ACTIONS_GAP)).flex().child(p)))

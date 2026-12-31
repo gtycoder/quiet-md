@@ -136,7 +136,9 @@ impl Workspace {
     }
 
     pub(crate) fn default_folder(&self) -> Option<String> {
-        let tops = self.store.shown_tops();
+        // 知识库 is the fixed library; with none open, the first folder as before.
+        let mut tops = self.store.top_folders_in(fdl_core::space::Space::Library);
+        if tops.iter().all(|r| r.3.is_some()) { tops = self.store.shown_tops(); }
         let docs = crate::store::Store::legacy_dir();
         tops.iter().find(|r| r.2 == docs).or(tops.first()).map(|r| crate::shared_store::top_row(&r.0))
     }

@@ -1316,17 +1316,9 @@ impl SettingsView {
         let _ = (key, window, cx);
     }
 
-    /// 通用 › 快速笔记: where 新建笔记窗口 and the global shortcut put a note, and how it is named.
+    /// 通用 › 快速笔记: how a note in 小记 is put in its folders and named (the space's own folder is fixed).
     fn quick_notes(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut rows = vec![];
-        // 快速笔记保存到 (2.8): a choice once there is one to make.
-        let open: Vec<(String, String)> = self.store.top_folders().into_iter().filter(|r| r.3.is_none()).map(|r| (r.0, r.1)).collect();
-        if open.len() > 1 {
-            let at = self.store.quick_note_folder().and_then(|k| open.iter().position(|r| r.0 == k)).unwrap_or(0);
-            let keys: Vec<String> = open.iter().map(|r| r.0.clone()).collect();
-            rows.push(row(tr("快速笔记保存到", "Quick notes go to"), desc(tr("「新建笔记窗口」和全局快捷键记下的笔记放在这个文件夹里。", "Notes from New Note Window and the global shortcut are saved in this folder.")),
-                self.select("quick-note-folder", open.into_iter().map(|r| r.1).collect(), at, move |w, i, cx| { let k = keys[i].clone(); w.set_pref(|p| p.quick_note_folder = k, cx) }, cx)).into_any_element());
-        }
         let field = |id: &'static str, f: &Entity<crate::design::Input>| Field::new(id).sized(FieldSize::Sm).w(px(200.)).child(div().flex_1().min_w_0().child(f.clone()));
         let drop_empty = prefs().quick_note_drop_empty;
         rows.extend([

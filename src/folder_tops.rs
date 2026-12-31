@@ -39,6 +39,8 @@ pub(crate) struct Menu {
     pub(crate) rule: bool,
     /// a phone's synced folder leaves only by 从云端删除
     pub(crate) held: bool,
+    /// 从侧栏移除: only a 本地文件 directory; the four fixed spaces cannot leave.
+    pub(crate) can_remove: bool,
     pub(crate) pos: Point<Pixels>,
     pub(crate) corner: Anchor,
 }
@@ -80,7 +82,7 @@ fn ask(to: &OnAct, a: Act) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'sta
 /// `on_move` shuts its submenus when the pointer leaves for elsewhere.
 pub(crate) fn menu(m: Menu, more: (bool, crate::folder_page::menus::SubSet), on_move: impl Fn(&MouseMoveEvent, &mut Window, &mut App) + 'static, to: &OnAct) -> Vec<AnyElement> {
     let row = |id: &'static str, glyph: &'static str, label: &'static str| MenuItem::new(id).icon(glyph).label(label);
-    let Menu { key, id, name, path, missing, create, page, open_inside, history, can_rename, keeps_name, sort_row, copy, lock, cloud, rule, held, pos, corner } = m;
+    let Menu { key, id, name, path, missing, create, page, open_inside, history, can_rename, keeps_name, sort_row, copy, lock, cloud, rule, held, can_remove, pos, corner } = m;
     let (out, keys) = (to.clone(), to.clone());
     let mut menu = Popover::new("top-row-menu").menu().w(px(crate::design::menu_w::SM))
         .on_mouse_down_out(move |ev: &MouseDownEvent, window, cx| { if crate::folders::row_menu::in_sub(ev.position) { return } out(Act::Close, window, cx); })
@@ -132,8 +134,8 @@ pub(crate) fn menu(m: Menu, more: (bool, crate::folder_page::menus::SubSet), on_
             .children(cloud);
     }
     // the rule above 从侧栏移除, none under the menu's last row when it isn't there (a phone's synced folder)
-    menu = menu.when(rule && !held, |m| m.child(MenuSeparator::new()));
-    menu = menu.when(!held, |menu| menu.child(row("rr-remove", "x", tr("从侧栏移除", "Remove from sidebar")).on_click(ask(to, Act::Remove(key.clone(), name.clone())))));
+    menu = menu.when(rule && !held && can_remove, |m| m.child(MenuSeparator::new()));
+    menu = menu.when(!held && can_remove, |menu| menu.child(row("rr-remove", "x", tr("从侧栏移除", "Remove from sidebar")).on_click(ask(to, Act::Remove(key.clone(), name.clone())))));
     std::iter::once(deferred(anchored().anchor(corner).position(pos).snap_to_window_with_margin(crate::design::menu::margin()).child(menu.fit(crate::design::room(pos, corner)))).with_priority(crate::design::layer::MENU).into_any_element()).chain(sub).collect()
 }
 
@@ -151,6 +153,13 @@ pub(crate) fn empty_sidebar(cloud: Option<&'static str>, to: &OnAct) -> Div {
     div().flex().flex_col().gap(px(2.)).px(px(4.)).pt(px(12.))
         .child(note(tr("还没有打开任何文件夹。笔记就是文件夹里的文件。", "No folder is open yet. Your notes are the files in a folder.")))
         .child(button("empty-open", crate::local_folders::add_folder_label()).on_click(ask(to, Act::AddFolder)))
+}
+
+/// The sidebar of 本地文件 with no directory or loose file open yet: the way to open one.
+pub(crate) fn empty_local_sidebar(to: &OnAct) -> Div {
+    div().flex().flex_col().gap(px(2.)).px(px(4.)).pt(px(12.))
+        .child(div().px(px(8.)).pb(px(6.)).text_size(px(crate::theme::ui_font())).line_height(px(crate::theme::ui_font() + 7.)).text_color(Theme::text_caption()).child(tr("还没有打开本地文件夹或文件。", "No local folders or files are open yet.")))
+        .child(MenuItem::new("empty-open-local").label(crate::local_folders::add_folder_label()).on_click(ask(to, Act::AddFolder)))
 }
 
 /// The main area with no top-level folder open (2.8), centred: what to do first.

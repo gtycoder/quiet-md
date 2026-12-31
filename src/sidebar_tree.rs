@@ -12,6 +12,8 @@ pub(crate) struct Sidebar {
     pub(crate) drag: crate::sidebar_drag::SidebarDrag,
     /// Expanded pages of the 我的文档 tree.
     pub(crate) expanded: HashSet<String>,
+    /// The expanded set 全部收起 put away, for 全部展开 to bring back.
+    pub(crate) expanded_before_fold: Option<HashSet<String>>,
     /// Folded sidebar sections: 置顶, then two unused (我的文档 never folds, #421; 本机文件 is gone).
     pub(crate) folded: [bool; 3],
     /// Top-level folder folders folded shut in the sidebar, by key.

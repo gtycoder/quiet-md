@@ -2,6 +2,7 @@
 //! and each row's face (`doc_row`) built from the window's state: its name or the rename field, its
 //! icon, the cloud's marks, its checkbox in 批量操作, its "…" and "+".
 use crate::app::Workspace; use crate::shell::{RowMenu, View};
+use fdl_core::space::Space;
 use crate::l10n::display_title;
 use crate::store::Entry;
 use crate::theme::{self, Theme};
@@ -36,7 +37,7 @@ impl Workspace {
     fn sidebar_sort_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let open = self.folder_page.read(cx).sort_menu.is_some();
         let (record, lookup) = (self.more_bounds.clone(), self.more_bounds.clone());
-        crate::ui::header_icon("sidebar-sort", "sort-down").relative().selected(open)
+        Button::ghost("sidebar-sort").sized(ButtonSize::Tool).on_wash().icon("sort-down").relative().selected(open)
             .tip(crate::l10n::tr("排序", "Sort by"), None)
             .children(crate::devtools::anchor_probe(SORT_SLOT))
             .child(canvas(move |b, _, _| { record.borrow_mut().insert(SORT_SLOT.into(), b); }, |_, _, _, _| {}).absolute().inset_0())
@@ -48,7 +49,80 @@ impl Workspace {
             }))
     }
 
+    /// The directory's top toolbar (Lakex's form): 目录 at the left; the pin (fixed / floating),
+    /// 全部收起 / 全部展开, 定位 and 新建 at the right, beside 排序 and 添加文件夹 (kept where they were).
+    fn directory_toolbar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let drawer = self.drawer(window);
+        let pin = self.space_rail_on().then(|| {
+            let pinned = self.sidebar_open;
+            let tip = if pinned { crate::l10n::tr("取消固定目录", "Unpin directory") } else { crate::l10n::tr("固定目录", "Pin directory") };
+            Button::ghost("dir-pin").sized(ButtonSize::Tool).on_wash()
+                .icon(if pinned { "pin-filled" } else { "pin" }).selected(pinned).relative()
+                .tip(tip, None)
+                .children(crate::devtools::anchor_probe("dir-pin"))
+                .on_click(cx.listener(|w, _, _, cx| w.toggle_dir_pin(cx)))
+        });
+        let any_open = !self.sidebar.read(cx).expanded.is_empty();
+        let fold_tip = if any_open { crate::l10n::tr("全部收起", "Collapse all") } else { crate::l10n::tr("全部展开", "Expand all") };
+        let fold = Button::ghost("dir-fold").sized(ButtonSize::Tool).on_wash()
+            .icon(if any_open { "chevrons-down-up" } else { "chevrons-up-down" })
+            .tip(fold_tip, None)
+            .children(crate::devtools::anchor_probe("dir-fold"))
+            .on_click(cx.listener(|w, _, _, cx| w.toggle_all_folders(cx)));
+        let has_page = match self.view { View::Doc => self.current.is_some(), View::Folder => self.folder_current.is_some(), _ => false };
+        let locate = Button::ghost("dir-locate").sized(ButtonSize::Tool).on_wash().icon("locate").disabled(!has_page)
+            .tip(crate::l10n::tr("定位到当前文档", "Locate current document"), None)
+            .children(crate::devtools::anchor_probe("dir-locate"))
+            .on_click(cx.listener(|w, _, window, cx| w.reveal_current(window, cx)));
+        let new_open = self.create.read(cx).open_from("dir-new");
+        let new = Button::ghost("dir-new").sized(ButtonSize::Tool).on_wash().relative().has_popup().selected(new_open)
+            .icon("plus").tip(crate::l10n::tr("新建", "New"), None)
+            .child(self.folder_page.read(cx).track("dir-new"))
+            .children(crate::devtools::anchor_probe("dir-new"))
+            .on_click(cx.listener(move |w, _, window, cx| {
+                let Some(b) = w.folder_page.read(cx).anchor("dir-new") else { return };
+                let pos = crate::design::hang(b, crate::design::Align::End, None).0;
+                w.set_create_menu(if new_open { None } else { Some((None, pos, "dir-new".into())) }, window, cx);
+            }));
+        let local_space = !self.space_rail_on() || self.space_active_kind() == Space::LocalFiles;
+        let add = (!drawer && !crate::cloud::sync_first() && local_space).then(|| Button::ghost("section-add").sized(ButtonSize::Tool).on_wash().icon("folder-plus")
+            .tip(if cfg!(target_family = "wasm") { crate::l10n::tr("新建文件夹", "New Folder") } else { crate::l10n::tr("添加文件夹", "Add Folder") }, Some(crate::shortcuts::hint("workspace::OpenFolder", "⌘ + ⇧ + O")))
+            .on_click(cx.listener(|w, _: &ClickEvent, window, cx| w.open_folder_dialog(window, cx))));
+        let sort = (!drawer).then(|| self.sidebar_sort_button(cx));
+        div().flex().items_center().flex_none().h(px(32.)).pl(px(SB_X)).pr(px(6.)).mb(px(2.)).gap(px(2.))
+            .child(div().flex_1().min_w_0().text_size(px(12.)).line_height(px(18.)).font_weight(FontWeight::SEMIBOLD).text_color(Theme::sidebar_section()).child(crate::l10n::tr("目录", "Directory")))
+            .children(pin).child(fold).child(locate).child(new)
+            .children(sort).children(add)
+    }
+
+    /// The toolbar's 全部收起 / 全部展开: fold every folder in the tree, or bring back what was open.
+    fn toggle_all_folders(&mut self, cx: &mut Context<Self>) {
+        let any_open = !self.sidebar.read(cx).expanded.is_empty();
+        if any_open {
+            self.sidebar.update(cx, |s, _| { s.expanded_before_fold = Some(std::mem::take(&mut s.expanded)); });
+        } else {
+            let restore = self.sidebar.update(cx, |s, _| s.expanded_before_fold.take());
+            let next = restore.unwrap_or_else(|| self.store.shown_tops().into_iter().map(|(key, _, _, _)| crate::shared_store::top_row(&key)).collect());
+            self.sidebar.update(cx, |s, _| s.expanded = next);
+        }
+        cx.notify();
+    }
+
     pub(crate) fn render_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        // The two virtual spaces have no directory yet: their panel says what is coming, with the
+        // window's header and foot as ever.
+        if !self.space_active_kind().is_folder() {
+            let space = self.space_active_kind();
+            let (title, body) = crate::spaces::coming_later(space).unwrap_or((crate::spaces::label(space), ""));
+            let header = self.sidebar_header(None::<AnyElement>, cx);
+            return div().w(px(self.sidebar_w(window))).flex_none().h_full().flex().flex_col()
+                .child(header)
+                .child(div().flex_1().min_h_0().px(px(SB_X)).pt(px(14.))
+                    .child(div().text_size(px(12.)).line_height(px(18.)).font_weight(FontWeight::SEMIBOLD).text_color(Theme::sidebar_section()).child(title))
+                    .child(div().mt(px(6.)).text_size(px(12.)).line_height(px(18.)).text_color(Theme::text_caption()).child(body)))
+                .child(self.sidebar_foot(window, cx))
+                .into_any_element();
+        }
         let lit = self.tree_ring(window, cx);
         self.sidebar.update(cx, |s, _| s.lit = lit);
         self.more_bounds.borrow_mut().clear();
@@ -59,17 +133,16 @@ impl Workspace {
         let scoped = self.space_rail_on();
         let space = if scoped { self.space_active() } else { None };
         if let Some(key) = &space && self.rail_space.as_deref() != Some(key.as_str()) {
-            let row = crate::shared_store::top_row(key);
-            self.sidebar.update(cx, |s, _| { s.folded_tops.remove(key); s.expanded.insert(row); });
+            let tops = self.active_space_tops();
+            let rows: Vec<String> = tops.iter().map(|k| crate::shared_store::top_row(k)).collect();
+            self.sidebar.update(cx, |s, _| { for k in &tops { s.folded_tops.remove(k); } for r in rows { s.expanded.insert(r); } });
             self.rail_space = Some(key.clone());
         }
 
-        // Not in a phone's drawer: folders aren't added there.
-        let add = (!self.drawer(window) && !crate::cloud::sync_first()).then(|| crate::ui::header_icon("section-add", "folder-plus").tip(if cfg!(target_family = "wasm") { crate::l10n::tr("新建文件夹", "New Folder") } else { crate::l10n::tr("添加文件夹", "Add Folder") }, Some(crate::shortcuts::hint("workspace::OpenFolder", "⌘ + ⇧ + O")))
-            .on_click(cx.listener(|w, _: &ClickEvent, window, cx| w.open_folder_dialog(window, cx))));
-        // 排序 beside it: the global order (显示 › 排序 on a top-level folder's page, one setting). Not in a phone's drawer.
-        let sort = (!self.drawer(window)).then(|| self.sidebar_sort_button(cx));
-        let header = self.sidebar_header(Some(div().flex().items_center().gap(px(crate::design::HEADER_ACTIONS_GAP)).children(sort).children(add)), cx);
+        // A floating directory sits below the window's top bar: no second header over it.
+        let floating = self.dir_peek();
+        let header = (!floating).then(|| self.sidebar_header(None::<AnyElement>, cx));
+        let toolbar = self.directory_toolbar(window, cx);
 
         let nav = div().flex_none();
 
@@ -81,7 +154,8 @@ impl Workspace {
         // 置顶 has an order of its own, dragged by hand (`fdl_core::pins`, `pin_drag`), whatever
         // the lists below are sorted by. Only the pinned are sorted: copying and sorting every
         // entry each frame cost 3 ms in a big library.
-        let pinned: Vec<Entry> = fdl_core::pins::sorted(self.entries.iter()).into_iter().filter(|e| space.as_deref().is_none_or(|k| self.store.top_of(&e.id).as_deref() == Some(k))).cloned().collect();
+        let scope_tops = space.as_ref().map(|_| self.active_space_tops());
+        let pinned: Vec<Entry> = fdl_core::pins::sorted(self.entries.iter()).into_iter().filter(|e| scope_tops.as_ref().is_none_or(|ks| ks.iter().any(|k| k == &e.top))).cloned().collect();
         if !pinned.is_empty() {
             fixed = fixed.child(self.sidebar_section(0, crate::l10n::text("置顶"), cx));
             if !self.sidebar.read(cx).folded[0] {
@@ -108,7 +182,7 @@ impl Workspace {
         }
         // Every top-level folder a group heading under 我的文档; none: a way to open one.
         // of the tree there; none, a way to open one.
-        let tops = self.store.shown_tops();
+        let tops = if scoped { self.store.top_folders_in(self.space_active_kind()).into_iter().filter(|r| r.3.is_none()).collect() } else { self.store.shown_tops() };
         if tops.is_empty() {
             list = list.child(self.empty_sidebar(cx));
         } else {
@@ -118,6 +192,11 @@ impl Workspace {
             let in_batch = self.batch.read(cx).on();
             if in_batch { fixed = fixed.child(div().when(first, |d| d.mt(px(-SECTION_TOP))).child(self.sidebar_section(1, crate::l10n::text("我的文档"), cx))); }
             list = list.child(self.render_folder_rows(window, cx));
+        }
+        // Loose files opened on their own are only records; 本地文件 lists them above its directories.
+        if scoped && self.space_active_kind() == Space::LocalFiles {
+            let recent = self.local_recent();
+            if !recent.is_empty() { list = div().flex().flex_col().child(self.local_recent_section(&recent, cx)).child(list); }
         }
         // An embedding app's rows (`sidebar_tree::host_rows`, agent-im's 与我共享), after the folders under
         // a heading of their own, folded as 置顶's is (the third fold).
@@ -144,7 +223,8 @@ impl Workspace {
             .h_full()
             .flex()
             .flex_col()
-            .child(header)
+            .children(header)
+            .child(toolbar)
             .children(self.sidebar_sort_menu(cx))
             .child(nav)
             .child(fixed)
@@ -569,66 +649,90 @@ impl Workspace {
             .when(!renaming && key != "doc" && batch.is_none(), |d| d.child(self.more_button(e, key, cx)))
     }
 
-    /// The fixed rail of spaces at the main window's left: one button per top-level folder (the current space
-    /// selected), and at the foot the directory's collapse / expand switch.
+    /// The fixed rail of the six spaces at the main window's left, each with its own tabs.
     pub(crate) fn render_space_rail(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let active = self.space_active();
-        let mut items = div().flex().flex_col().items_center().gap(px(6.)).flex_1().min_h_0();
-        for (key, name, _, _) in self.store.shown_tops() {
-            let selected = active.as_deref() == Some(key.as_str());
-            let initial: SharedString = name.trim().chars().next().map(|c| c.to_string()).unwrap_or_else(|| "•".into()).into();
-            let (k, label) = (key.clone(), name.clone());
-            let menu_key = key.clone();
+        let mut items = div().flex().flex_col().items_center().gap(px(6.)).pt(px(4.)).flex_1().min_h_0();
+        for space in crate::spaces::ORDER {
+            let selected = active.as_deref() == Some(space.id());
+            let label = crate::spaces::label(space);
             items = items.child(
-                div().id(SharedString::from(format!("space-rail-{key}")))
+                div().id(SharedString::from(format!("space-rail-{}", space.id())))
                     .relative()
-                    .size(px(36.)).flex().items_center().justify_center().rounded(px(10.)).cursor_pointer()
-                    .text_size(px(15.)).line_height(px(20.)).font_weight(FontWeight::MEDIUM)
-                    .text_color(if selected { Theme::sidebar_text_on() } else { Theme::sidebar_text() })
+                    .size(px(28.)).flex().items_center().justify_center().rounded(px(8.)).cursor_pointer()
                     .when(selected, |d| d.bg(Theme::sidebar_selected()))
                     .hover(|s| s.bg(Theme::sidebar_hover()))
-                    .tip(&label, None)
-                    .on_mouse_down(MouseButton::Right, cx.listener(move |w, ev: &MouseDownEvent, window, cx| {
-                        cx.stop_propagation();
-                        let id = crate::shared_store::top_row(&menu_key);
-                        w.row_menu = Some(w.row_menu_at(id, ev.position, false, window));
-                        cx.notify();
-                    }))
-                    .on_click(cx.listener(move |w, _, window, cx| w.space_rail_click(&k, window, cx)))
-                    .children(crate::devtools::anchor_probe(format!("space-rail-{key}")))
-                    .child(initial),
+                    .tip(label, None)
+                    .on_click(cx.listener(move |w, _, window, cx| w.space_rail_click(space.id(), window, cx)))
+                    .children(crate::devtools::anchor_probe(format!("space-rail-{}", space.id())))
+                    .child(icon(crate::spaces::icon(space), 16., if selected { Theme::sidebar_text_on() } else { Theme::sidebar_text() }).flex_none()),
             );
         }
-        let open = self.sidebar_open;
-        let tip = if open { crate::l10n::tr("收起目录栏", "Collapse directory") } else { crate::l10n::tr("展开目录栏", "Expand directory") };
-        div().id("space-rail").flex_none().h_full().w(px(crate::app::sidebar_slide::SPACE_RAIL_W)).flex().flex_col().items_center().bg(Theme::window())
+        div().id("space-rail").flex_none().h_full().w(px(crate::app::sidebar_slide::SPACE_RAIL_W)).flex().flex_col().items_center()
             .child(div().h(px(crate::design::HEADER_H)).w_full().flex_none().title_bar())
             .child(items)
-            .child(div().flex_none().pb(px(10.)).child(
-                crate::design::Button::ghost("space-rail-dir").relative().icon("sidebar").selected(open).tip(tip, None)
-                    .children(crate::devtools::anchor_probe("space-rail-dir"))
-                    .on_click(cx.listener(|w, _, _, cx| { let open = !w.sidebar_open; w.set_sidebar(open, cx); })),
-            ))
             .into_any_element()
     }
 
-    /// A click on a space in the rail: bring that space's own tabs forward (its folder page the first time);
-    /// clicking the current space collapses or expands the docked directory.
+    /// The loose files opened in place, newest first: records only, nothing is copied or listed in a library.
+    fn local_recent(&self) -> Vec<Entry> {
+        let mut rows: Vec<Entry> = self.entries.iter().filter(|e| e.meta.local() && !e.meta.attachment()).cloned().collect();
+        rows.sort_by_key(|e| std::cmp::Reverse(e.meta.opened));
+        rows.truncate(20);
+        rows
+    }
+
+    /// 本地文件's 最近打开 list, above its directories.
+    fn local_recent_section(&self, rows: &[Entry], cx: &mut Context<Self>) -> AnyElement {
+        let mut col = div().flex().flex_col().px(px(SB_X)).pb(px(4.));
+        col = col.child(div().h(px(26.)).px(px(9.)).flex().items_center().text_size(px(12.)).line_height(px(18.)).font_weight(FontWeight::SEMIBOLD).text_color(Theme::sidebar_section()).child(crate::l10n::tr("最近打开", "Recently Opened")));
+        for e in rows {
+            let id = e.id.clone();
+            let title: SharedString = display_title(&e.title).into();
+            let path = self.store.local_path(&e.id).map(|p| p.display().to_string()).unwrap_or_default();
+            col = col.child(
+                div().id(SharedString::from(format!("local-recent-{}", e.id)))
+                    .h(px(crate::sidebar::DOC_ROW_H)).mb(px(ROW_GAP)).px(px(9.)).rounded(px(ROW_R))
+                    .flex().items_center().gap(px(8.)).cursor_pointer()
+                    .hover(|s| s.bg(Theme::sidebar_hover()))
+                    .tip(&path, None)
+                    .on_click(cx.listener(move |w, _, window, cx| {
+                        if w.open_in(&id, crate::tabs::OpenIn::Here, window, cx) { cx.notify(); }
+                    }))
+                    .child(icon(crate::search::file_glyph(&e.meta), ROW_ICON, Theme::icon()).flex_none())
+                    .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(theme::ui_font())).line_height(px(20.)).text_color(Theme::sidebar_text()).child(ui_text(title))),
+            );
+        }
+        col.into_any_element()
+    }
+
+    /// A click on a space in the rail: bring that space's own tabs forward (its folder page the first time)
+    /// and show its directory; clicking the current space collapses or expands the directory.
     pub(crate) fn space_rail_click(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.space_active().as_deref() == Some(key) {
-            let open = !self.sidebar_open;
-            self.set_sidebar(open, cx);
-            cx.notify();
+            self.toggle_dir(true, cx);
             return;
         }
-        let row = crate::shared_store::top_row(key);
+        let Some(space) = Space::from_id(key) else { return };
+        if matches!(space, Space::QuickNotes | Space::Diary) && self.store.top_for_space(space).is_none()
+            && self.ensure_space_folder(space, window, cx).is_none() { return; }
         let had = self.space_tabs.contains_key(key);
         if !self.switch_space_tabs(key, window, cx) { return; }
-        self.store.set_active_top(key);
-        self.sidebar.update(cx, |s, _| { s.expanded.insert(row.clone()); s.folded_tops.remove(key); });
+        if let Some(top) = self.store.top_for_space(space) {
+            self.store.set_active_top(&top);
+            let row = crate::shared_store::top_row(&top);
+            self.sidebar.update(cx, |s, _| { s.expanded.insert(row.clone()); s.folded_tops.remove(&top); });
+            if !had { self.open_in(&row, crate::shell::OpenIn::Here, window, cx); }
+            cx.defer(crate::app::settings::top_switched);
+        }
         self.rail_space = Some(key.to_string());
-        if !had { self.open_in(&row, crate::shell::OpenIn::Here, window, cx); }
-        cx.defer(crate::app::settings::top_switched);
+        // The directory belongs to the space: switching to another space shows it (docked), as the
+        // rail's own open-directory gesture. A floating preview becomes the docked directory.
+        if !self.sidebar_open {
+            self.auto_dir_open = false;
+            self.rail_hover_muted = false;
+            self.set_sidebar(true, cx);
+        }
         cx.notify();
     }
 }

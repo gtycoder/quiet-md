@@ -175,6 +175,7 @@ mod profile;
 mod profile_ui;
 mod settings;
 mod shell;
+mod spaces;
 mod prefs;
 mod table;
 mod tabs;

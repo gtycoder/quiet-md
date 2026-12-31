@@ -1,6 +1,7 @@
 //! The window's side of `tabs` (its `impl Workspace`): moved here from src/tabs.rs,
 //! which keeps the feature's own types and logic.
 use crate::tabs::{DRAGGING, OpenIn};
+use fdl_core::space::Space;
 use crate::app::Workspace; use crate::shell::{SaveStatus, View};
 use crate::editor::view::Editor;
 use crate::theme::Theme;
@@ -61,20 +62,22 @@ impl Workspace {
     /// The tabs are drawn and worked here (not a phone's width).
     pub(crate) fn tabs_on(&self) -> bool { !self.tabs.compact.get() }
 
-    /// The top-level folder a page (document, folder or top-level row) belongs to, when it is open.
+    /// The space a page (document, folder or top-level row) belongs to, when it is open. A file opened
+    /// on its own belongs to 本地文件, whichever library's local records happen to hold it.
     pub(crate) fn page_space(&self, id: &str) -> Option<String> {
-        let key = self.store.top_of(id)?;
-        self.store.shown_tops().iter().any(|t| t.0 == key).then_some(key)
+        let space = if let Some(e) = self.entries.iter().find(|e| e.id == id) {
+            if e.meta.local() { Some(Space::LocalFiles) }
+            else { let key = if e.top.is_empty() { self.store.top_of(id)? } else { e.top.clone() }; self.store.space_of_top(&key) }
+        } else {
+            let key = crate::shared_store::top_of_row(id).map(str::to_string).or_else(|| self.store.top_of(id))?;
+            self.store.space_of_top(&key)
+        };
+        space.map(|s| s.id().to_string())
     }
 
-    /// The top-level folder whose tabs are in `tabs`: the one chosen, else the page in front's, else the active one.
+    /// The space whose tabs are in `tabs`: the one chosen, else the page in front's, else the library.
     pub(crate) fn current_space_key(&self) -> Option<String> {
-        let tops = self.store.shown_tops();
-        let valid = |k: &str| tops.iter().any(|t| t.0 == k);
-        self.space_tabs_active.clone().filter(|k| valid(k))
-            .or_else(|| match self.view { View::Doc => self.current.clone(), View::Folder => self.folder_current.clone(), _ => None }.and_then(|id| self.page_space(&id)))
-            .or_else(|| self.store.active_top().filter(|k| valid(k)))
-            .or_else(|| tops.first().map(|t| t.0.clone()))
+        self.space_active()
     }
 
     /// Every tab layout this window keeps: the space in front's and the other spaces' parked ones.
@@ -105,6 +108,10 @@ impl Workspace {
                 self.space_tabs_active = Some(key);
             }
         }
+        // A space's landing leaves one blank tab. The first page opened in it takes that tab, also
+        // when it asked to open in a new tab: an empty tab beside the page is nobody's.
+        let blank = self.view == View::Default && self.current.is_none() && self.folder_current.is_none();
+        let how = if blank && matches!(how, OpenIn::Tab) { OpenIn::Here } else { how };
         let now = self.target_now();
         // History belongs to this tab, even when another tab shows its destination.
         let stay = resuming || (how == OpenIn::Here && self.nav.going.as_ref().is_some_and(|(_, to)| to == &id));
@@ -150,7 +157,8 @@ impl Workspace {
     }
 
     fn switch_space_tabs_now(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.frame != crate::quick_note::Frame::Main || !self.store.shown_tops().iter().any(|t| t.0 == key) { return false; }
+        if self.frame != crate::quick_note::Frame::Main { return false; }
+        let Some(space) = Space::from_id(key) else { return false };
         if self.space_tabs_active.as_deref() == Some(key) && self.current_space_key().as_deref() == Some(key) { return true; }
         let old_key = self.current_space_key();
         let old_has_page = self.current.is_some() || self.folder_current.is_some() || self.tabs.count() > 1 || matches!(self.view, View::Settings | View::Trash);
@@ -179,7 +187,7 @@ impl Workspace {
         std::mem::swap(&mut self.mode_btn_bounds, &mut self.tabs.panes[pi].anchors.mode);
         let blank = self.install(st, cx);
         drop(blank);
-        let _ = self.store.set_active_top(key);
+        if let Some(top) = self.store.top_for_space(space) { let _ = self.store.set_active_top(&top); }
         self.came_forward(window, cx);
         self.space_tabs_active = Some(key.to_string());
         // A split space opens each pane's own front tab, the focused pane last (as restore_tabs does).
@@ -516,20 +524,15 @@ impl Workspace {
         if self.frame != crate::quick_note::Frame::Main || self.starting() { return }
         self.tabs.save_task = None;
         let front = self.saved_target_now();
-        let tops: std::collections::HashSet<String> = self.store.shown_tops().into_iter().map(|t| t.0).collect();
         let active = self.current_space_key();
         let mut spaces = std::collections::BTreeMap::new();
         for (key, layout) in &self.space_tabs {
-            if !tops.contains(key) { continue }
+            if Space::from_id(key).is_none() { continue }
             if let Some(node) = layout.saved(&None) { spaces.insert(key.clone(), node); }
         }
         let saved = if let Some(key) = active.clone() {
             if let Some(node) = self.tabs.saved(&front) { spaces.insert(key, node); }
-            if self.space_tabs.is_empty() && spaces.len() == 1 {
-                spaces.into_values().next().map(SavedTabs::Legacy)
-            } else {
-                Some(SavedTabs::Spaces(SavedSpaces { spaces, active }))
-            }
+            (!spaces.is_empty()).then_some(SavedTabs::Spaces(SavedSpaces { spaces, active }))
         } else {
             self.tabs.saved(&front).map(SavedTabs::Legacy)
         };
@@ -599,14 +602,19 @@ impl Workspace {
 
     /// Each space's tabs back; only the space in front is opened now, the others' layouts wait in `space_tabs`.
     fn restore_space_tabs(&mut self, saved: SavedSpaces, reveal: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let tops: std::collections::HashSet<String> = self.store.shown_tops().into_iter().map(|t| t.0).collect();
         let mut layouts = std::collections::HashMap::new();
+        // Layouts written before the fixed six spaces were keyed by top-level folder; a folder's
+        // space now holds its layout. (Two local directories that both have one: the active one wins.)
         for (key, node) in saved.spaces {
-            if !tops.contains(&key) { continue }
-            if let Some(layout) = self.layout_from_saved(node, cx) && Self::layout_has_pages(&layout) { layouts.insert(key, layout); }
+            let Some(space) = self.space_key_for(&key) else { continue };
+            let is_active = saved.active.as_deref() == Some(key.as_str());
+            if layouts.contains_key(&space) && !is_active { continue }
+            if let Some(layout) = self.layout_from_saved(node, cx) && Self::layout_has_pages(&layout) { layouts.insert(space, layout); }
         }
-        let key = saved.active.filter(|k| layouts.contains_key(k))
-            .or_else(|| self.store.active_top().filter(|k| layouts.contains_key(k)))
+        let active = saved.active.as_deref().and_then(|k| self.space_key_for(k));
+        let library = self.store.top_for_space(Space::Library).map(|_| Space::Library.id().to_string());
+        let key = active.filter(|k| layouts.contains_key(k))
+            .or_else(|| library.filter(|k| layouts.contains_key(k)))
             .or_else(|| layouts.keys().next().cloned());
         let Some(key) = key else { return false };
         let mut active = layouts.remove(&key).unwrap();
@@ -620,7 +628,7 @@ impl Workspace {
         self.space_tabs_active = Some(key.clone());
         std::mem::swap(&mut self.more_btn_bounds, &mut self.tabs.panes[fp].anchors.more);
         std::mem::swap(&mut self.mode_btn_bounds, &mut self.tabs.panes[fp].anchors.mode);
-        let _ = self.store.set_active_top(&key);
+        if let Some(top) = Space::from_id(&key).and_then(|s| self.store.top_for_space(s)) { let _ = self.store.set_active_top(&top); }
         self.came_forward(window, cx);
         let focus_pane = self.tabs.focus;
         let mut order: Vec<u64> = self.tabs.leaves().into_iter().filter(|p| *p != focus_pane).collect();
@@ -633,6 +641,12 @@ impl Workspace {
         self.space_tabs_active = Some(key);
         if reveal && self.view == View::Doc && let Some(id) = self.saved_target_now() { self.reveal_in_tree(&id, cx); }
         true
+    }
+
+    /// The space a saved layout's key names: a space id now, or the old top-level folder key.
+    fn space_key_for(&self, key: &str) -> Option<String> {
+        if Space::from_id(key).is_some() { return Some(key.to_string()); }
+        self.store.space_of_top(key).map(|s| s.id().to_string())
     }
 
     fn restored_node(&mut self, n: SavedNode, panes: &mut Vec<Pane>, focus: &mut Option<u64>, cx: &mut Context<Self>) -> Option<Node> {
@@ -727,11 +741,12 @@ impl Workspace {
     pub(crate) fn render_strip(&self, pane: u64, corner: bool, cx: &mut Context<Self>) -> AnyElement {
         // under the caption buttons (Windows, Linux) the strip keeps their room: the tabs and "+" end before them
         let right = if self.tabs.top_right() == pane { crate::ui::WINDOW_CONTROLS_W.max(8.) } else { 8. };
-        let left = if corner { self.traffic_inset() + 4. + 28. } else { 0. };
+        // With the sidebar hidden the strip carries the way back to the directory, the rail or no rail.
+        let opener = corner;
+        let left = if !corner { 0. } else if opener { self.traffic_inset() + 4. + 28. } else { self.traffic_inset() };
         let Some(p) = self.tabs.pane_ix(pane).map(|i| &self.tabs.panes[i]) else { return div().into_any_element() };
         let focused = pane == self.tabs.focus;
         let page = if p.tabs.get(p.active).is_some_and(|t| t.state.is_none() && self.view == View::Doc) { crate::editor_theme::Theme::bg_body() } else { Theme::bg_body() };
-        let strip_bg = Theme::bg_overlay();
         let sc = self.tabs.strip_of(pane);
         // a new tab, or another brought forward: scrolled fully into view
         let front = p.tabs.get(p.active).map_or(0, |t| t.id);
@@ -882,12 +897,13 @@ impl Workspace {
             .pr(px(right))
             .pt(px(STRIP_TOP))
             .pl(px(if corner { self.traffic_inset() } else { 0. }))
-            // a step under the page and the tab in front
-            .bg(strip_bg)
+            // No ground of its own: the window surface (grey or glass) shows through behind the tabs,
+            // so the sidebar and the top bar are one surface, and the page starts below it.
             .title_bar()
-            .when(corner, |d| d.child(div().self_start().flex_none().h(px(crate::design::HEADER_H - 2. * STRIP_TOP)).flex().items_center().child(
+            .when(opener, |d| d.child(div().self_start().flex_none().h(px(crate::design::HEADER_H - 2. * STRIP_TOP)).flex().items_center().child(
                 crate::ui::sidebar_opener("open-sidebar-tabs").ml(px(4.)).icon(crate::sidebar::toggle_glyph(false))
-                    .on_click(cx.listener(|w, _, _, cx| w.set_sidebar(true, cx))))))
+                    .on_click(cx.listener(|w, _, _, cx| w.set_sidebar(true, cx)))
+                    .children(crate::devtools::anchor_probe("open-sidebar")))))
             // the tabs take what they want up to the room there is, then scroll; "+" right after the last
             // (Chrome's: 6 from its face, as two faces stand), so it stays at the right end once they scroll
             .child(div().relative().flex_1().min_w_0().max_w(px(want)).h_full().child(row).child(strip_bar(sc)))
@@ -1228,7 +1244,10 @@ impl Workspace {
             }
         });
         let rec = self.tabs.places.clone();
-        let body = div().id(("pane-body", p)).relative().flex_1().min_h_0().min_w_0().flex().child(main)
+        let body = div().id(("pane-body", p)).relative().flex_1().min_h_0().min_w_0().flex().bg(self.page_color())
+            // The page plane's shade starts below the tab strip, not under it: the strip is the window's surface too.
+            .when(strip, |d| d.shadow(crate::design::shadow::plane()))
+            .child(main)
             .child(canvas(move |b, _, _| { rec.borrow_mut().bodies.insert(p, b); }, |_, _, _, _| {}).absolute().inset_0())
             .on_drag_move(cx.listener(move |w, ev: &DragMoveEvent<DraggedTab>, _, cx| {
                 let here = ev.bounds.contains(&ev.event.position).then(|| (p, zone_at(ev.bounds, ev.event.position)));
@@ -1241,7 +1260,7 @@ impl Workspace {
                 match z { Zone::Center => w.move_tab(d.tab, p, None, window, cx), z => w.split_pane(p, z, Some(d.tab), window, cx) }
             }))
             .children(shade);
-        div().id(("pane", p)).relative().size_full().min_w_0().min_h_0().flex().flex_col().bg(self.page_color())
+        div().id(("pane", p)).relative().size_full().min_w_0().min_h_0().flex().flex_col()
             // a press anywhere in a pane behind brings it forward first, so what it presses acts on its page
             .when(!focused, |d| d.capture_any_mouse_down(cx.listener(move |w, _, window, cx| {
                 let Some(pi) = w.tabs.pane_ix(p) else { return };

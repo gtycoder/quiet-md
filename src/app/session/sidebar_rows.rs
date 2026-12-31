@@ -60,7 +60,7 @@ impl Workspace {
     fn drag_rows(&self, cx: &App) -> Rc<Vec<Row>> {
         let page = self.folder_page.read(cx);
         // The rail's directory lists the current space only; without the rail every space is in the tree as before.
-        let scope = if self.space_rail_on() { self.space_active() } else { None };
+        let scope = if self.space_rail_on() { Some(self.active_space_tops()) } else { None };
         self.sidebar.read(cx).rows(&self.entries, self.list_key(), page.order(), page.overrides().clone(), self.notes.width > 0., scope.as_deref())
     }
 

@@ -535,7 +535,13 @@ pub struct Workspace {
     pub(crate) slide: Option<crate::sidebar_slide::Slide>,
     /// The space whose top row the rail's directory opened last (`render_sidebar`): a new space opens its row once.
     pub(crate) rail_space: Option<String>,
-    /// Dragged width (300 by default, 268 to min(800, window − 540)).
+    /// A newly added folder to open as soon as the background listing brings its row.
+    pub(crate) pending_reveal: Option<String>,
+    /// The rail's floating directory preview over the page (`dir_peek`); `sidebar_open` is the pinned one.
+    pub(crate) auto_dir_open: bool,
+    /// The pointer is on the rail and just collapsed its directory: don't float it back until the pointer leaves.
+    pub(crate) rail_hover_muted: bool,
+    /// Dragged width (252 by default, 240 to min(800, window − 540)).
     pub sidebar_width: f32,
     notes: session::three_pane::Notes,
     /// The resize handle is being dragged.
@@ -898,6 +904,9 @@ impl Workspace {
             sidebar_open: sidebar_open && !theme::compact(f32::from(window.viewport_size().width)),
             slide: None,
             rail_space: None,
+            pending_reveal: None,
+            auto_dir_open: false,
+            rail_hover_muted: false,
             sidebar_width,
             notes: session::three_pane::Notes::new(settings.notes_width, cx),
             // a sidebar taken from the main window is already there: too narrow, it hides rather than widening the window (`render`)
@@ -1042,6 +1051,12 @@ impl Workspace {
         self.sort(cx);
         self.load_page_view(cx);
         self.load_cover = matches!(self.view, View::Default | View::Folder);
+        if let Some(row) = self.pending_reveal.take() {
+            let space = crate::shared_store::top_of_row(&row).and_then(|k| self.store.space_of_top(k)).map(|s| s.id().to_string());
+            if self.view == View::Default && space.is_some() && space == self.space_active() && self.entries.iter().any(|e| e.id == row) {
+                self.open_in(&row, crate::tabs::OpenIn::Here, window, cx);
+            }
+        }
         if std::mem::take(&mut self.start_later) && self.current.is_none() && self.view == View::Default { self.open_start(window, cx); }
         self.show_warnings(cx);
         cx.notify();
@@ -1536,11 +1551,14 @@ impl Workspace {
         self.create_doc(self.quick_markdown(parent.as_deref()), parent, window, cx);
     }
 
-    /// A 快速笔记 window's own note: in the top-level folder Settings › 文档库 picks (2.8),
-    /// else the first open top-level folder; there in its 子文件夹, named by the 名称格式.
+    /// A 快速笔记 window's own note: in 小记's folder (the first use makes one), there in its
+    /// 子文件夹, named by the 名称格式. Without a 小记 folder yet, the old choice remains as a fallback.
     fn new_quick_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let p = crate::prefs::prefs();
         let now = crate::time::now();
+        if self.store.top_for_space(fdl_core::space::Space::QuickNotes).is_none() {
+            self.ensure_space_folder(fdl_core::space::Space::QuickNotes, window, cx);
+        }
         let top = self.store.quick_note_folder().map(|k| crate::shared_store::top_row(&k));
         let path: Vec<String> = p.quick_note_path.split(['/', '\\']).map(str::trim).filter(|s| !matches!(*s, "" | "." | "..")).map(|s| crate::time::expand_date(s, now)).collect();
         let parent = if path.is_empty() { top } else {
@@ -2720,7 +2738,8 @@ impl Workspace {
                         .ml(px(4.))
                         .icon(crate::sidebar::toggle_glyph(false))
                         .tip(crate::l10n::tr("展开侧栏", "Show sidebar"), Some(crate::shortcuts::hint("workspace::ToggleSidebar", "⌘ + ⌥ + B")))
-                        .on_click(cx.listener(|w, _, _, cx| w.set_sidebar(true, cx))),
+                        .on_click(cx.listener(|w, _, _, cx| w.set_sidebar(true, cx)))
+                        .children(crate::devtools::anchor_probe("open-sidebar")),
                 )
                 .when_some(pill, |d, p| d.child(div().ml(px(HEADER_ACTIONS_GAP)).flex().child(p)))
                 .child(div().mx(px(12.)).child(divider()))
@@ -2985,7 +3004,8 @@ impl Workspace {
         // While the first listing runs, Default is a placeholder. Only loaded()
         // can decide whether to restore saved tabs or fall back to a folder.
         if self.start_later { return }
-        if self.view == View::Default && let Some(row) = if crate::cloud::sync_first() { self.start_top(cx) } else { self.default_folder() } {
+        if self.view == View::Default && self.space_active_kind() == fdl_core::space::Space::Library
+            && let Some(row) = if crate::cloud::sync_first() { self.start_top(cx) } else { self.default_folder() } {
             self.folder_current = Some(row.clone());
             self.view = View::Folder;
             self.visit_folder(&row);
@@ -2995,6 +3015,12 @@ impl Workspace {
 
     /// The page the tab in front shows (a pane behind has its state swapped in for it, `tabs.rs`).
     pub(crate) fn render_main(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        // The virtual spaces (标签, AI 写作) and 本地文件 without a page in front have a page of their own.
+        let space = self.space_active_kind();
+        if matches!(space, fdl_core::space::Space::Tags | fdl_core::space::Space::AiWriting)
+            || (self.view == View::Default && space == fdl_core::space::Space::LocalFiles) {
+            return self.render_space_landing(space, cx);
+        }
         match self.view {
             View::Doc => div()
                 .flex_1()
@@ -3028,6 +3054,26 @@ impl Workspace {
             View::Trash => self.render_trash(cx),
             View::Settings => self.settings.clone().into_any_element(),
         }
+    }
+
+    /// A space with no page in front: what it is for, and the way to start 本地文件.
+    fn render_space_landing(&self, space: fdl_core::space::Space, cx: &mut Context<Self>) -> AnyElement {
+        use fdl_core::space::Space;
+        let header = crate::app::regions::page_header_with(self, div(), 18., cx);
+        let (title, body) = match space {
+            Space::LocalFiles => (crate::l10n::tr("本地文件", "Local Files"), crate::l10n::tr("打开的文件夹和最近打开的文件会列在这里。", "Folders you open and files you opened recently will appear here.")),
+            _ => crate::spaces::coming_later(space).unwrap_or((crate::spaces::label(space), "")),
+        };
+        let mut center = div().flex_1().flex().flex_col().items_center().justify_center().px(px(16.)).pb(px(64.))
+            .child(icon(crate::spaces::icon(space), 36., Theme::icon_muted()))
+            .child(div().mt(px(14.)).text_size(px(15.)).line_height(px(22.)).font_weight(FontWeight::MEDIUM).text_color(Theme::text()).child(title));
+        if !body.is_empty() { center = center.child(div().mt(px(6.)).max_w(px(360.)).text_center().text_size(px(13.)).line_height(px(20.)).text_color(Theme::text_caption()).child(body)); }
+        if space == Space::LocalFiles {
+            center = center.child(div().mt(px(20.)).flex().gap(px(8.))
+                .child(crate::design::Button::primary("local-open-folder").label(crate::l10n::tr("打开文件夹", "Open Folder")).on_click(cx.listener(|w, _: &ClickEvent, window, cx| w.open_folder_dialog(window, cx))))
+                .child(crate::design::Button::outline("local-open-file").label(crate::l10n::tr("打开文件…", "Open File…")).on_click(cx.listener(|w, _: &ClickEvent, window, cx| w.open_file_dialog(window, cx)))));
+        }
+        div().flex_1().min_w_0().h_full().flex().flex_col().child(header).child(center).into_any_element()
     }
 
     /// The page's colour: a document sits on its theme's.
@@ -3103,6 +3149,15 @@ impl Workspace {
         let drawer = self.drawer(window);
         let rail_on = self.space_rail_on() && !drawer;
         let rail_w = if rail_on { crate::app::sidebar_slide::SPACE_RAIL_W } else { 0. };
+        if !rail_on { self.auto_dir_open = false; self.rail_hover_muted = false; }
+        let peek = rail_on && self.dir_peek();
+        // The top strip (when the window has tabs) sits on the window surface, not on the page: the
+        // glass runs under the whole top bar so the sidebar and the top bar read as one surface.
+        let strip_shown = !drawer && !self.focus_mode.on() && self.tabs.count() > 1;
+        // With the directory away and one tab the page's own top bar starts at the rail's edge: it sits
+        // on the window surface too, so the rail and the top bar read as one surface and the page begins
+        // below the bar. (Two or more tabs have the strip above doing the same.)
+        let top_on_window = rail_on && !self.sidebar_open && !strip_shown && !self.tabs.split();
         // sliding (`sidebar_slide`): how much of it shows. The rail's directory opens and closes at once.
         let slide = if rail_on { self.slide = None; None } else { self.slide_out(window) };
         // The native glass runs under the rail and the docked directory (or the sliding sidebar), up to the
@@ -3156,12 +3211,21 @@ impl Workspace {
         let slide = slide.map(|out| crate::sidebar_slide::shift(self.sidebar_open, out, self.sidebar_w(window)));
         let notes = self.render_notes(window, cx);
         // The glass runs on under 三栏's middle column, which lays its own wash over it (`three_pane`).
-        self.native_sidebar.sync(if crate::theme::fullscreen() { 0. } else { glass + self.notes.width }, window);
+        self.native_sidebar.sync(if crate::theme::fullscreen() { 0. } else if strip_shown || top_on_window { vw } else { glass + self.notes.width }, window);
         let notes_handle = self.render_notes_handle(window, cx);
         let notes_drag = self.render_notes_drag(window, cx);
         let space_rail = if rail_on { Some(self.render_space_rail(window, cx)) } else { None };
-        let sidebar = if self.sidebar_open || slide.is_some() { Some(if matches!(self.view, View::Settings | View::Trash) && !drawer { self.render_settings_sidebar(window, cx) } else { self.render_sidebar(window, cx) }) } else { None };
-        let sidebar = sidebar.map(|s| if inset_top + inset_bottom + inset_sidebar_l > 0. { div().flex_none().h_full().pt(px(inset_top)).when(inset_sidebar_l > 0., |d| d.pl(px(inset_sidebar_l))).pb(px(if keyboard > 0. { 0. } else { inset_bottom })).child(s).into_any_element() } else { s });
+        let dir = if self.sidebar_open || slide.is_some() || peek { Some(if matches!(self.view, View::Settings | View::Trash) && !drawer { self.render_settings_sidebar(window, cx) } else { self.render_sidebar(window, cx) }) } else { None };
+        let dir = dir.map(|s| if inset_top + inset_bottom + inset_sidebar_l > 0. { div().flex_none().h_full().pt(px(inset_top)).when(inset_sidebar_l > 0., |d| d.pl(px(inset_sidebar_l))).pb(px(if keyboard > 0. { 0. } else { inset_bottom })).child(s).into_any_element() } else { s });
+        // Floating directory: below the top bar, beside the rail, over the page, while the rail is hovered. The
+        // top bar (traffic lights, toggle, tabs) stays whole and uncovered; the panel starts under it.
+        let (sidebar, peek_overlay) = if peek {
+            // The overlay blocks the window's own listeners (`occlude`), so a row's release is finished here:
+            // the press was recorded on the row, and a pin or toolbar button sets no row to click.
+            let overlay = dir.map(|s| div().id("floating-directory").absolute().top(px(crate::design::HEADER_H)).bottom_0().left(px(rail_w)).w(px(self.sidebar_w(window))).bg(Theme::window_solid()).shadow(crate::design::shadow::popover()).occlude()
+                .on_mouse_up(MouseButton::Left, cx.listener(|w, _, window, cx| w.finish_sidebar_click(window, cx))).child(s).into_any_element());
+            (None, overlay)
+        } else { (dir, None) };
         // A phone: over the note instead of beside it.
         let (sidebar, drawer_el) = if drawer { (None, sidebar.map(|s| self.render_drawer(s, window, cx))) } else { (sidebar, None) };
         let mut row_menu = self.render_row_menu(window, cx);
@@ -3282,9 +3346,12 @@ impl Workspace {
         });
         let note = crate::app::regions::part(div().id("note"), &self.parts.page, &self.focus)
             // a note from 三栏's column let go over the pages (`three_pane::drop_notes`)
-            .on_drop(cx.listener(|w, d: &session::three_pane::NoteDrag, window, cx| w.drop_notes(d, window, cx))).relative().flex_1().min_w_0().h_full().pt(px(inset_top)).when(inset_note_l > 0., |d| d.pl(px(inset_note_l))).when(inset_note_r > 0., |d| d.pr(px(inset_note_r))).flex().bg(page)
+            .on_drop(cx.listener(|w, d: &session::three_pane::NoteDrag, window, cx| w.drop_notes(d, window, cx))).relative().flex_1().min_w_0().h_full().pt(px(inset_top)).when(inset_note_l > 0., |d| d.pl(px(inset_note_l))).when(inset_note_r > 0., |d| d.pr(px(inset_note_r))).flex().when(!strip_shown && !top_on_window, |d| d.bg(page))
             // 三栏: the note laid on the column as the column on the sidebar (`three_pane`); two columns as ever
-            .shadow(crate::design::shadow::plane())
+            // The note's shade parts the page from the sidebar; with the strip or the top bar on the window
+            // surface it must start below the bar, or it darkens that surface (a seam beside the rail).
+            .when(!strip_shown && !top_on_window, |d| d.shadow(crate::design::shadow::plane()))
+            .when(top_on_window, |d| d.child(div().absolute().top(px(HEADER_H)).left_0().right_0().bottom_0().bg(page).shadow(crate::design::shadow::plane())))
             .child(main)
             .when_some(swipe, |d, p| d.left(px(p * vw_now)))
             .when_some(slide, |d, x| d.left(px(x)))
@@ -3330,7 +3397,7 @@ impl Workspace {
             .text_color(Theme::text())
             // Window keys act on the window they were pressed in, not on
             // whichever window macOS considers active.
-            .on_mouse_move(cx.listener(|w, ev: &MouseMoveEvent, window, cx| w.track_sidebar_press(ev, window, cx)))
+            .on_mouse_move(cx.listener(|w, ev: &MouseMoveEvent, window, cx| { w.track_sidebar_press(ev, window, cx); w.track_rail_hover(ev.position, window, cx); }))
             .on_mouse_up(MouseButton::Left, cx.listener(|w, _, window, cx| { if w.tabs.drop.take().is_some() { cx.notify(); } w.finish_sidebar_click(window, cx) }))
             .on_action(cx.listener(|w, _: &CloseWindow, window, cx| w.close_window(window, cx)))
             .on_action(cx.listener(|w, _: &crate::tabs::CloseTab, window, cx| w.close_front_tab(window, cx)))
@@ -3377,8 +3444,7 @@ impl Workspace {
             .on_action(cx.listener(|w, _: &ToggleSidebar, window, cx| {
                 // 专注模式 has no sidebar: asking for it leaves, with the sidebar shown
                 if w.focus_mode.on() { w.leave_focus(window, cx); w.set_sidebar(true, cx); return; }
-                let open = !w.sidebar_open;
-                w.set_sidebar(open, cx);
+                w.toggle_dir(false, cx);
             }))
             .on_action(cx.listener(|w, _: &RevealInSidebar, window, cx| w.reveal_current(window, cx)))
             .on_action(cx.listener(|w, _: &crate::shell::CopyPath, window, cx| if let Some(id) = w.page_in_front() { crate::copy_path::copy(&id, false, window, cx) }))
@@ -3526,6 +3592,7 @@ impl Workspace {
             .children(back_layer)
             .child(note)
             .child(nav_mouse)
+            .children(peek_overlay)
             .children(drawer_el)
             .children(resize)
             .children(notes_handle)

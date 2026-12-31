@@ -150,16 +150,17 @@ impl CreateMenu {
         };
         // A header "+" sits at the right edge, so its menu hangs by its right edge.
         let anchor = |k: &str| self.anchors.borrow().get(k).copied();
-        let header_new = ["create-folder", "doc-new"].iter().any(|k| anchor(k).is_some_and(|b| crate::design::hang(b, crate::design::Align::End, None).0 == pos));
+        let header_new = ["create-folder", "doc-new", "dir-new"].iter().any(|k| anchor(k).is_some_and(|b| crate::design::hang(b, crate::design::Align::End, None).0 == pos));
         // A phone's 新建 sits at the bottom right: its menu rises from it.
         let phone_new = anchor("phone-new").is_some_and(|b| point(b.right(), b.top() - px(8.)) == pos);
         let corner = if header_new { Anchor::TopRight } else if phone_new { Anchor::BottomRight } else { Anchor::TopLeft };
         // Only a folder's "+" opens this menu (the sidebar's opens a folder straight away), and a page's
         // header's, which makes beside the page (at the top level when it has no folder) and opens a tab.
         let doc_new = self.open_from("doc-new");
-        self.tab_row = doc_new && tabs;
+        let dir_new = self.open_from("dir-new");
+        self.tab_row = (doc_new || dir_new) && tabs;
         let tab_row = self.tab_row;
-        let parent = if doc_new { parent } else { Some(parent?) };
+        let parent = if doc_new || dir_new { parent } else { Some(parent?) };
         self.templates = crate::templates::templates_in(&self.store, entries, parent.as_deref()).into_iter().map(|t| t.0).collect();
         let nav = &self.nav;
         let o = tab_row as usize;

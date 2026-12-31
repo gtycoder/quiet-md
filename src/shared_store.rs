@@ -9,6 +9,7 @@ use crate::model::Document;
 use anyhow::Result;
 use fdl_core::vfs::PathExt as _;
 use fdl_core::top_folders::{AddError, LOOSE_KEY, RenameError, TopFolder, TopFolders};
+use fdl_core::space::Space;
 use std::{cell::RefCell, path::{Path, PathBuf}, rc::Rc, sync::{atomic::{AtomicBool, Ordering}, Arc, Weak}};
 
 struct Shared {
@@ -86,7 +87,10 @@ pub fn no_folder() -> anyhow::Error { anyhow::anyhow!("{}", crate::l10n::tr("还
 impl gpui::Global for SharedStore {}
 impl SharedStore {
     pub fn open() -> Self { Self::with_top_folders(TopFolders::load()) }
-    pub fn with_top_folders(tops: TopFolders) -> Self {
+    pub fn with_top_folders(mut tops: TopFolders) -> Self {
+        // The six spaces: the first open folder is the library when none is marked yet; every
+        // other folder is a LocalFiles directory unless it already carries a role.
+        tops.normalize_spaces();
         let s = Self(Rc::new(RefCell::new(Shared { tops, active: None, entries: vec![], entries_gen: 0, rows: None, trash: vec![], place_by_hand: true, new_first: false, auto_folders: Default::default(), loading: false, listed_meanwhile: false, relisting: false, moved: vec![] })), Arc::new(AtomicBool::new(false)));
         if let Some(r) = s.0.borrow().tops.first() { Store::set_active_dir(&r.path); }
         s.folders_changed();
@@ -105,14 +109,50 @@ impl SharedStore {
     pub fn top_folders(&self) -> Vec<(String, String, PathBuf, Option<String>)> {
         self.0.borrow().tops.folders.iter().map(|r: &TopFolder| (r.key.clone(), r.name(), r.path.clone(), r.error.clone())).collect()
     }
+    /// What space top-level folder `key` belongs to (`None` for a folder not on the list).
+    pub fn space_of_top(&self, key: &str) -> Option<Space> { self.0.borrow().tops.space_of(key) }
+    /// The open top-level folder of `space` (the first, for LocalFiles).
+    pub fn top_for_space(&self, space: Space) -> Option<String> { self.0.borrow().tops.top_for_space(space).map(|r| r.key.clone()) }
+    /// The open top-level folders of `space`, as `top_folders` describes them.
+    pub fn top_folders_in(&self, space: Space) -> Vec<(String, String, PathBuf, Option<String>)> {
+        self.0.borrow().tops.folders.iter().filter(|r| r.space == Some(space)).map(|r: &TopFolder| (r.key.clone(), r.name(), r.path.clone(), r.error.clone())).collect()
+    }
+    /// The open top-level folders of `space` that opened, their keys.
+    pub fn space_top_keys(&self, space: Space) -> Vec<String> { self.0.borrow().tops.tops_for_space(space).into_iter().map(|r| r.key.clone()).collect() }
+    /// Give top-level folder `key` a role. The library is one, and cannot be given to a second
+    /// folder; QuickNotes and Diary take one folder each. The role is written into the folder.
+    pub fn set_folder_space(&self, key: &str, space: Space) -> Result<()> {
+        let mut sh = self.0.borrow_mut();
+        if sh.tops.folder(key).is_none() { anyhow::bail!("no top-level folder {key}"); }
+        match space {
+            Space::AiWriting | Space::Tags => anyhow::bail!("{} is not a folder's space", space.id()),
+            Space::Library => {
+                if let Some(other) = sh.tops.folders.iter().find(|r| r.space == Some(Space::Library) && r.key != key) { anyhow::bail!("the library is already {}", other.key); }
+            }
+            Space::QuickNotes | Space::Diary => {
+                if let Some(other) = sh.tops.folders.iter().find(|r| r.space == Some(space) && r.key != key) { anyhow::bail!("{} already belongs to {}", space.id(), other.key); }
+            }
+            Space::LocalFiles => {}
+        }
+        sh.tops.set_space(key, space)
+    }
     /// Which of `entries` are the same file again through a nested top-level folder (`TopFolders::twins`):
     /// what lists every top-level folder at once shows each file once, `prefer`'s first.
     pub fn twins(&self, entries: &[Entry], prefer: &str) -> Vec<bool> { self.0.borrow().tops.twins(entries, prefer) }
     /// Whether `dir` may be added as a top-level folder (`TopFolders::check`); nothing changes.
     pub fn check_folder(&self, dir: &Path) -> std::result::Result<PathBuf, AddError> { self.0.borrow().tops.check(dir) }
-    pub fn add_folder(&self, dir: &Path) -> std::result::Result<String, AddError> { let r = self.0.borrow_mut().tops.add(dir); self.folders_changed(); r }
+    pub fn add_folder(&self, dir: &Path) -> std::result::Result<String, AddError> {
+        let mut sh = self.0.borrow_mut();
+        let r = sh.tops.add(dir);
+        // A folder added while a library is open is a LocalFiles directory; the first folder is the library.
+        if r.is_ok() { sh.tops.normalize_spaces(); }
+        drop(sh);
+        self.folders_changed();
+        r
+    }
     pub fn remove_folder(&self, key: &str) -> Result<()> {
         let mut sh = self.0.borrow_mut();
+        if sh.tops.space_of(key) == Some(Space::Library) { anyhow::bail!("{}", crate::l10n::tr("知识库是固定的，不能从侧栏移除。", "The library is fixed and cannot be removed from the sidebar.")); }
         if let Some(s) = sh.tops.store(key) { let _ = s.flush_view_state(); }
         sh.tops.remove(key)?;
         if sh.active.as_deref() == Some(key) {
@@ -211,7 +251,11 @@ impl SharedStore {
     pub fn can_rename_folder_top(&self, key: &str) -> bool { self.0.borrow().tops.can_rename(key) }
     pub fn folder_top_keeps_name(&self, key: &str) -> bool { self.0.borrow().tops.keeps_name(key) }
     /// Where a 快速笔记 goes: the top-level folder picked in Settings while it is open, else the first open one.
-    pub fn quick_note_folder(&self) -> Option<String> { self.0.borrow().tops.quick_note_folder(&crate::prefs::prefs().quick_note_folder).map(|r| r.key.clone()) }
+    pub fn quick_note_folder(&self) -> Option<String> {
+        let sh = self.0.borrow();
+        sh.tops.folders.iter().find(|r| r.space == Some(Space::QuickNotes) && r.store.is_some()).map(|r| r.key.clone())
+            .or_else(|| sh.tops.quick_note_folder(&crate::prefs::prefs().quick_note_folder).map(|r| r.key.clone()))
+    }
     pub fn top_path(&self, key: &str) -> Option<PathBuf> { self.0.borrow().tops.folder(key).map(|r| r.path.clone()) }
     /// The top-level folder `id` is in (a top-level folder's row: that top-level folder).
     pub fn top_of(&self, id: &str) -> Option<String> {

@@ -34,6 +34,8 @@ pub fn synced(path: &str) -> bool {
     match parts[..] {
         [".gitignore"] => true,
         [".quiet", "format.json"] => true,
+        // Which of the six spaces this folder is (space.rs): a role of the folder, so it follows it.
+        [".quiet", "space.json"] => true,
         // FORMAT 5's whole file per device; FORMAT 6's shards in a folder per
         // device. Not a conversion's `<id>.tmp/` or the `<id>.json.single` it keeps.
         [".quiet", "meta", file] => file.ends_with(".json"),
